@@ -4,6 +4,7 @@ The app checks the latest commit, and "update now" starts update.bat with no con
 running app, runs `python -m sketch2cad.updater apply` (download + copy files + pip install when
 requirements changed) and starts run.bat again. User data is never touched: settings live in
 %APPDATA%/Sketch2CAD (or the data folder named in data_home.txt) and projects in their own folders.
+An existing .streamlit/config.toml (the server address and other user settings) is kept as it is.
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ BRANCH = "main"
 APP_DIR = Path(__file__).resolve().parents[1]
 VERSION_FILE = ".version"
 KEEP = {".venv", ".git", VERSION_FILE, "data_home.txt"}   # never overwritten by an update
+KEEP_IF_EXISTS = {".streamlit/config.toml"}   # paths from the app folder: created if missing, then the user's
 TIMEOUT_S = 30
 
 
@@ -48,10 +50,13 @@ class Release:
     message: str
 
 
+def _lf(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
 def requirements_digest(data: bytes) -> str:
     """Hash of a requirements file. CRLF and LF are the same file (Windows text vs the GitHub zip)."""
-    normalized = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    return hashlib.sha256(normalized).hexdigest()
+    return hashlib.sha256(_lf(data)).hexdigest()
 
 
 def _req_digest(path: Path) -> str | None:
@@ -90,14 +95,18 @@ def update_available(release: Release, app_dir: Path = APP_DIR) -> bool:
     return installed_version(app_dir) != release.sha
 
 
-def _copy_tree(src: Path, dst: Path) -> None:
+def _copy_tree(src: Path, dst: Path, log=print, prefix: str = "") -> None:
     for item in src.iterdir():
         if item.name in KEEP:
             continue
         target = dst / item.name
+        name = prefix + item.name
         if item.is_dir():
             target.mkdir(exist_ok=True)
-            _copy_tree(item, target)
+            _copy_tree(item, target, log, name + "/")
+        elif name in KEEP_IF_EXISTS and target.exists():
+            if _lf(target.read_bytes()) != _lf(item.read_bytes()):
+                log(f"Kept your {name} (the new version ships a different one).")   # never the contents
         else:
             shutil.copy2(item, target)
 
@@ -123,7 +132,7 @@ def apply_update(app_dir: Path = APP_DIR, sha: str | None = None, *, log=print, 
             zipfile.ZipFile(io.BytesIO(data)).extractall(tmp)
             root = next(p for p in Path(tmp).iterdir() if p.is_dir())   # Sketch2CAD-<sha>/
             log("Copying files ...")
-            _copy_tree(root, app_dir)
+            _copy_tree(root, app_dir, log)
     new_digest = _req_digest(req)
     if new_digest is not None and new_digest != old_digest:
         log("Installing new packages ...")
