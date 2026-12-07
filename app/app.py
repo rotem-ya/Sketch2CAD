@@ -6,6 +6,7 @@ import html
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import tempfile
@@ -112,16 +113,32 @@ def _theme_css() -> None:
 
 def _client_fixes() -> None:
     """Tiny script in a zero-height iframe: page language/direction for the browser (screen readers, native
-    widgets), and on a phone close the sidebar after the page changed (it stayed open and covered the page)."""
-    changed = ss.get("_last_page") not in (None, ss.get("page"))
-    ss["_last_page"] = ss.get("page")
+    widgets), and on a phone close the sidebar after every navigation (it stayed open and covered the page).
+
+    The browser runs the script again only when this HTML changes, so it carries the number of the last
+    navigation. window.parent.__s2cNavDone keeps a reload for another reason (language) from closing a
+    sidebar the user opened since. 768 is Streamlit's own limit for a sidebar that overlays the page."""
+    close = ""
+    seq = ss.get("_nav_seq", 0)
+    if seq:
+        # the random part: after a server restart the numbers start over while the browser tab stays open
+        nav = f"{ss.setdefault('_nav_token', secrets.token_hex(8))}:{seq}"
+        close = (
+            f"var w=window.parent,k='{nav}';"
+            "if(w.__s2cNavDone===k){return;}"
+            "if(w.innerWidth>768){w.__s2cNavDone=k;return;}"
+            "var n=0;setTimeout(function tick(){"
+            "var s=d.querySelector('[data-testid=\"stSidebar\"]');"
+            "if(s&&(s.getAttribute('data-collapsed')==='true'||s.getAttribute('aria-expanded')==='false'))"
+            "{w.__s2cNavDone=k;return;}"
+            "var b=d.querySelector('[data-testid=\"stSidebarCollapseButton\"] button');"
+            "if(b){b.click();w.__s2cNavDone=k;return;}"
+            "if(++n<20){setTimeout(tick,100);}"
+            "},400);")
     html_src = (
         "<script>(function(){var d=window.parent.document;"
         f"d.documentElement.lang='{L}';d.documentElement.dir='{'rtl' if L == 'he' else 'ltr'}';"
-        + ("if(window.parent.innerWidth<640){setTimeout(function(){var b=d.querySelector("
-           "'[data-testid=\"stSidebarCollapseButton\"] button');"
-           "if(b){b.click();}},400);}" if changed else "")
-        + "})();</script>")
+        + close + "})();</script>")
     if hasattr(st, "iframe"):                       # components.v1.html is deprecated (removed after 2026-06-01)
         st.iframe(html_src, height=1)
     else:
@@ -135,6 +152,7 @@ _client_fixes()
 
 def go(page: str, project: str | None = None, doc: str | None = None) -> None:
     ss.page = page
+    ss["_nav_seq"] = ss.get("_nav_seq", 0) + 1
     if project is not None:
         ss.project_folder = project
     if doc is not None:

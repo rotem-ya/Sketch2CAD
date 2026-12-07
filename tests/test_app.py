@@ -490,3 +490,27 @@ def test_closed_sidebar_css_and_page_language_script():
 def t_he(key, lang="he"):
     from sketch2cad.i18n import t
     return t(key, lang)
+
+
+def _client_script(at) -> str:
+    return next(e.proto.srcdoc for e in at.get("iframe") if "documentElement.lang" in e.proto.srcdoc)
+
+
+def test_every_navigation_gives_a_new_sidebar_script(tmp_path):
+    """The browser runs the phone sidebar-close script again only when the iframe HTML changes."""
+    from sketch2cad.config import Settings
+    from sketch2cad.i18n import t
+    Settings(ui_language="en", default_projects_root=str(tmp_path / "projects")).save()
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert ".click()" not in _client_script(at)              # first load: nothing to close
+
+    seen = []
+    for key in ("nav_settings", "nav_import", "nav_search", "nav_search"):     # last: same page again
+        next(b for b in at.button if b.label == t(key, "en")).click().run()
+        assert not at.exception
+        seen.append(_client_script(at))
+    assert all(".click()" in s for s in seen)
+    assert len(set(seen)) == len(seen)
+
+    at.run()                                                 # a rerun without navigation
+    assert _client_script(at) == seen[-1]
