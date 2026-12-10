@@ -88,10 +88,24 @@ def test_files_stay_locked_until_confirmed_then_save_registers_the_drawing(proje
     assert record["model"] == jobs.STUB_MODEL and record["request"] == REQUEST
     assert record["guard"]["rows"] and len(record["source_sha256"]) == 64
 
-    # saving again into the same drawing makes a new revision and keeps the old files
+    # the drawing just saved is selected, so saving again makes a new revision and keeps the old files
     at.button(key="t2d_save").click().run()
     [doc] = list_documents(project)
     assert doc.rev == "B" and list(project.path.glob("90_Archive/*_RevA/*.dxf"))
+
+
+def test_the_saved_drawing_stays_selected_when_others_exist(project):
+    at = open_page()
+    generate(at)
+    confirm_all(at)
+    at.button(key="t2d_save").click().run()
+    target = at.selectbox(key=f"t2d_target_{project.path}")
+    target.set_value("").run()
+    at.button(key="t2d_save").click().run()  # a second new drawing, asked for explicitly
+    first, second = sorted(list_documents(project), key=lambda d: d.seq)
+    assert at.selectbox(key=f"t2d_target_{project.path}").value == second.folder
+    at.button(key="t2d_save").click().run()
+    assert sorted(d.rev for d in list_documents(project)) == ["A", "B"]
 
 
 def test_an_edit_drops_the_offer_and_its_ticks(project):

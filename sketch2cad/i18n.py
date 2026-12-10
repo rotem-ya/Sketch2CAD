@@ -475,7 +475,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "t2d_stale": {"en": "The text changed. Press \"Check again\" (or \"Create\") before saving.", "he": "הטקסט השתנה. לפני שמירה לחצו «הדר מחדש» (או «צור»)."},
     "t2d_diagnostics": {"en": "Problems found", "he": "בעיות שנמצאו"},
     "t2d_line": {"en": "Line", "he": "שורה"},
-    "t2d_show_svg": {"en": "Also show the plan with dimensions (vector)", "he": "הצג גם שרטוט וקטורי עם מידות"},
+    "t2d_show_svg": {"en": "Also show the vector drawing", "he": "הצג גם שרטוט וקטורי"},
     "t2d_table": {"en": "Check the sizes", "he": "בדוק את המידות"},
     "t2d_size_hint": {"en": "Sizes are width x length. Tick every row that has a box.", "he": "המידות הן רוחב x אורך. סמנו כל שורה שיש לידה תיבה."},
     "t2d_number_words": {"en": "Some numbers are written in words and are not read automatically. Check and tick every row.", "he": "יש מספרים שנכתבו במילים והם לא נקראים אוטומטית. בדקו וסמנו כל שורה."},

@@ -167,6 +167,8 @@ def _save(folder: str, doc_folder: str, ticked: frozenset[str], reindex: Callabl
         box["message"] = ("error", str(error))
     else:
         box["saved"][folder] = doc.folder
+        # a second press revises this drawing instead of making a twin
+        st.session_state[f"t2d_target_{folder}"] = doc.folder
         box["message"] = ("saved", (folder, doc.folder, f"{doc.code} Rev{doc.rev}"))
         reindex(project, doc)
 
@@ -271,10 +273,11 @@ def render(L: str, projects: list[str], current: str | None, go: Callable,
         docs = {d.folder: d for d in list_documents(names[folder]) if TAG in d.tags}
         if docs:
             options = ["", *docs]
-            saved = box["saved"].get(folder, "")
+            key = f"t2d_target_{folder}"
+            chosen = st.session_state.get(key, box["saved"].get(folder, ""))
+            st.session_state[key] = chosen if chosen in options else ""
             doc_folder = st.selectbox(
-                T("t2d_target"), options, key=f"t2d_target_{folder}",
-                index=options.index(saved) if saved in options else 0,
+                T("t2d_target"), options, key=key,
                 format_func=lambda f: T("t2d_new_drawing") if not f
                 else f"{docs[f].code} Rev{docs[f].rev} - {docs[f].display_title(L)}")
     st.button(T("t2d_save"), key="t2d_save", on_click=_save,
