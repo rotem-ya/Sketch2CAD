@@ -55,7 +55,7 @@ def drawings(node, tmp_path_factory):
     out = tmp_path_factory.mktemp("arch")
     made = {}
     for name in EXPECTED:
-        result = archlang.compile_dxf(_source(name), out / f"{name}.dxf")
+        result = compiler.compile_dxf(_source(name), out / f"{name}.dxf")
         assert result.ok, (name, result.kind, result.message, result.diagnostics)
         made[name] = result.path
     return made
@@ -172,7 +172,7 @@ GLUED_LOOP = """plan "x" {
 def test_a_loop_glued_to_a_size_is_refused_before_compile(node, tmp_path, monkeypatch):
     assert _cli(node, "validate", "-", stdin=GLUED_LOOP).returncode == 0  # the compiler takes it
     monkeypatch.setattr(compiler, "_run", lambda *a, **k: pytest.fail("the compiler was run"))
-    result = archlang.compile_dxf(GLUED_LOOP, tmp_path / "loop.dxf")
+    result = compiler.compile_dxf(GLUED_LOOP, tmp_path / "loop.dxf")
     assert (result.kind, result.message) == ("banned_source", "'for' is not supported")
     assert not list(tmp_path.iterdir())
 
@@ -195,9 +195,9 @@ def test_every_size_form_the_compiler_ends_before_a_word_is_checked(node, size):
 
 def test_real_errors_and_blocking_warnings_give_no_dxf(node, tmp_path):
     dest = tmp_path / "no.dxf"
-    broken = archlang.compile_dxf("plan \"x\" {\n units mm\n room\n}\n", dest)
+    broken = compiler.compile_dxf("plan \"x\" {\n units mm\n room\n}\n", dest)
     assert broken.kind == "user_error" and broken.diagnostics
-    overlap = archlang.compile_dxf(
+    overlap = compiler.compile_dxf(
         'plan "x" {\n units mm\n room id=a at (0,0) size 3000x3000\n'
         ' room id=b at (1000,1000) size 3000x3000\n'
         ' walls from rooms exterior 200 partition 100\n}\n', dest)
@@ -214,7 +214,7 @@ def test_two_storeys_never_give_a_dxf(node, tmp_path, monkeypatch, bypass):
         "   door on a.bottom at center width 900 }\n" for n in (0, 1)) + "}\n"
     if bypass:  # the backstop behind the source check
         monkeypatch.setattr(compiler, "check_source", lambda _: None)
-    result = archlang.compile_dxf(source, tmp_path / "two.dxf")
+    result = compiler.compile_dxf(source, tmp_path / "two.dxf")
     assert result.kind == "banned_source", (result.kind, result.message)
     assert not list(tmp_path.iterdir())
 
@@ -223,7 +223,7 @@ def test_two_storeys_never_give_a_dxf(node, tmp_path, monkeypatch, bypass):
 
 @pytest.mark.parametrize("plan", [plan for _, plan in EXAMPLES])
 def test_the_prompt_examples_compile(node, tmp_path, plan):
-    result = archlang.compile_dxf(plan, tmp_path / "a.dxf")
+    result = compiler.compile_dxf(plan, tmp_path / "a.dxf")
     assert result.ok, (result.message, result.diagnostics)
 
 
@@ -240,10 +240,22 @@ def test_the_loop_repairs_a_plan_with_feedback(node, tmp_path):
         seen.append(messages[-1]["content"])
         return next(replies)
 
-    result = generate("a room", model, tmp_path / "a.dxf")
+    result = generate("a room", model)
     assert (result.kind, result.attempts) == ("ok", 2), (result.message, result.diagnostics)
-    assert result.path.is_file()
+    confirmation = archlang.confirm(result.offer, result.offer.report.required_ticks)
+    dest = archlang.finalize(result.offer, confirmation, tmp_path / "a.dxf",
+                             request="a room", source=result.source)
+    assert ezdxf.readfile(dest).modelspace()
     assert "- E_" in seen[1] and "line " in seen[1]
+
+
+@pytest.mark.parametrize("request_text, plan_text", EXAMPLES)
+def test_the_number_guard_reads_a_real_describe(node, request_text, plan_text):
+    result, offer = archlang.build_offer(request_text, plan_text)
+    assert result.ok, (result.message, result.diagnostics)
+    assert offer.svg.lstrip().startswith("<") and offer.dxf
+    assert not offer.report.blocking
+    assert sum(r.outcome == "match" for r in offer.report.rows) >= 2
 
 
 def test_fix_source_gives_back_text_only(node):

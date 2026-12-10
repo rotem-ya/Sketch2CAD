@@ -1,20 +1,23 @@
 """Ask a model for a plan, compile it, and send the problems back a few times.
 
 Every attempt (the model's text and the compiler's ``fix`` of it) goes through
-:func:`~.compiler.compile_dxf`, so a DXF exists only when every gate passed.
-Text edited by the user is filed through the same function. The model's reply is
-only ever used as plan text, on the compiler's standard input.
+:func:`~.offer.build_offer`, so an offer exists only when every gate passed. No
+DXF file is written here: ``ok`` means "ready for the user to check", and only
+:func:`~.offer.finalize` writes the file. Text edited by the user goes through the
+same ``build_offer``. The model's reply is only ever used as plan text, on the
+compiler's standard input.
 """
 
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from ..llm.ollama_client import OllamaError
-from .compiler import CompileResult, Diagnostic, compile_dxf, fix_source
+from .compiler import CompileResult, Diagnostic, fix_source
+from .offer import Offer, build_offer
 from .prompt import messages_for
 
 MAX_RETRIES = 3  # hard cap: at most 4 model calls
@@ -37,7 +40,8 @@ class GenerateResult:
     llm_error, timeout, cancelled, compile_failed, bad_request.
 
     ``source`` and ``diagnostics`` belong to the last plan tried, for the user to
-    edit. ``path`` is set only when ``kind`` is ok.
+    edit. ``offer`` is set only when ``kind`` is ok; it may still have size rows
+    that block it.
     """
 
     kind: str
@@ -45,7 +49,7 @@ class GenerateResult:
     source: str | None = None
     diagnostics: list[Diagnostic] = field(default_factory=list)
     attempts: int = 0  # model calls made
-    path: Path | None = None
+    offer: Offer | None = None
     compile_kind: str | None = None  # the compiler's own result kind
     repeated: bool = False  # stopped early: the same problem came back
 
@@ -81,33 +85,34 @@ def _feedback(result: CompileResult) -> str:
     return "\n".join(lines)
 
 
-def _compile(source: str, dest: Path) -> tuple[str, CompileResult]:
-    """Compile *source*; when it is refused, try the compiler's own fixes once."""
-    result = compile_dxf(source, dest)
+def _compile(request: str, source: str,
+             cancel: threading.Event) -> tuple[str, CompileResult, Offer | None]:
+    """Compile *source*; when it is refused, try the compiler's own fixes once.
+
+    A failure of the fix step, or of the fixed text, is what gets reported.
+    """
+    result, offer = build_offer(request, source, cancel)
     if result.kind not in ("user_error", "blocked"):
-        return source, result
-    fixed = fix_source(source)
-    if not fixed.ok or fixed.source is None or fixed.source == source:
-        return source, result
-    again = compile_dxf(fixed.source, dest)
-    if again.ok or again.kind in ("user_error", "blocked"):
-        return fixed.source, again
-    return source, result
+        return source, result, offer
+    fixed = fix_source(source, cancel)
+    if not fixed.ok:
+        return source, fixed, None
+    if fixed.source is None or fixed.source == source:
+        return source, result, None
+    return fixed.source, *build_offer(request, fixed.source, cancel)
 
 
-def generate(request: str, chat: Callable[[list[dict]], str], dest: Path | str,
-             retries: int = MAX_RETRIES) -> GenerateResult:
-    """Write a DXF of *request* to *dest*.
+def generate(request: str, chat: Callable[[list[dict]], str], retries: int = MAX_RETRIES,
+             cancel: threading.Event | None = None) -> GenerateResult:
+    """A checked offer of a DXF of *request*; see :mod:`.offer` for saving it.
 
     *chat* takes chat messages and returns the reply, e.g.
-    ``OllamaClient(model).chat``. A file already at *dest* is removed first.
+    ``OllamaClient(model).chat``. Setting *cancel* stops the compiler; pass
+    ``client.cancelled`` and call ``client.cancel()`` to stop the model too (it is
+    found by itself when *chat* is a client's own method).
     """
-    dest = Path(dest)
-    try:
-        dest.unlink(missing_ok=True)
-    except OSError as exc:
-        return GenerateResult("compile_failed", f"cannot replace the previous DXF: {exc.strerror}",
-                              compile_kind="io_error")
+    if cancel is None:
+        cancel = getattr(getattr(chat, "__self__", None), "cancelled", None) or threading.Event()
     request = request.strip()
     if not request or len(request) > MAX_REQUEST_CHARS:
         return GenerateResult("bad_request",
@@ -119,6 +124,9 @@ def generate(request: str, chat: Callable[[list[dict]], str], dest: Path | str,
     last = GenerateResult("no_code_block")
     seen: object = None
     for attempt in range(1, retries + 2):
+        if cancel.is_set():
+            return GenerateResult("cancelled", "stopped by the user", last.source,
+                                  last.diagnostics, attempt - 1)
         try:
             reply = chat(messages)
         except OllamaError as exc:
@@ -127,16 +135,22 @@ def generate(request: str, chat: Callable[[list[dict]], str], dest: Path | str,
             return GenerateResult(kind, str(exc), last.source, last.diagnostics, attempt,
                                   compile_kind=last.compile_kind)
         source = extract_source(reply)
+        echo = reply
         if source is None:
             last = GenerateResult("no_code_block", "the model did not reply with a plan",
                                   last.source, last.diagnostics, attempt)
             signature: object = ("no_code_block", reply)
             feedback = _ONE_BLOCK
         else:
-            source, result = _compile(_HEBREW_QUOTE.sub("״", source), dest)
+            source, result, offer = _compile(request, _HEBREW_QUOTE.sub("״", source), cancel)
+            if cancel.is_set() or result.kind == "cancelled":
+                return GenerateResult("cancelled", "stopped by the user", source,
+                                      attempts=attempt, compile_kind="cancelled")
             if result.ok:
                 return GenerateResult("ok", source=source, diagnostics=result.diagnostics,
-                                      attempts=attempt, path=result.path, compile_kind="ok")
+                                      attempts=attempt, offer=offer, compile_kind="ok")
+            # the model is shown the text the line numbers refer to
+            echo = f"```\n{source}\n```"
             kind = {"banned_source": "banned_source", "user_error": "retries_exhausted",
                     "blocked": "retries_exhausted"}.get(result.kind, "compile_failed")
             last = GenerateResult(kind, result.message, source, result.diagnostics, attempt,
@@ -151,6 +165,6 @@ def generate(request: str, chat: Callable[[list[dict]], str], dest: Path | str,
             return last
         seen = signature
         # only the latest reply and its problems: the chat does not grow
-        messages = [*base, {"role": "assistant", "content": reply[:MAX_ECHO_CHARS]},
+        messages = [*base, {"role": "assistant", "content": echo[:MAX_ECHO_CHARS]},
                     {"role": "user", "content": feedback}]
     return last

@@ -65,6 +65,11 @@ class OllamaClient:
         self._cancelled = threading.Event()
         self._socket: socket.socket | None = None
 
+    @property
+    def cancelled(self) -> threading.Event:
+        """Set by :meth:`cancel`; give it to whatever else has to stop with the request."""
+        return self._cancelled
+
     def cancel(self) -> None:
         """Abort the running request (from another thread) and refuse new ones."""
         self._cancelled.set()
@@ -113,8 +118,9 @@ class OllamaClient:
             timer.start()
             connection.connect()
             self._socket = connection.sock
-            if self._cancelled.is_set():
-                raise OllamaError("cancelled", "stopped by the user")
+            # after publishing the socket: a timer or a cancel that fired during
+            # connect() had nothing to shut, so look at the flags again
+            self._check_stopped(expired, limit)
             connection.request("POST", "/api/chat", json.dumps(payload).encode("utf-8"),
                                {"Content-Type": "application/json"})
             response = connection.getresponse()
@@ -141,7 +147,7 @@ class OllamaClient:
             text = data["message"]["content"]
             if not isinstance(text, str):
                 raise TypeError
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             raise OllamaError("bad_response", "the model server sent an unreadable reply") from None
         self.last_stats = {k: data[k] for k in ("prompt_eval_count", "eval_count", "done_reason")
                            if k in data}

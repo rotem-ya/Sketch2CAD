@@ -4,6 +4,9 @@ Every failure is a typed :class:`CompileResult`; a DXF is written to the
 caller's path only after all gates have passed. A file already at that path is
 removed first, so a failed run never leaves an older drawing behind.
 
+:func:`compile_plan` writes nothing outside a private temporary folder and
+returns the DXF as bytes; :mod:`.offer` is what turns it into a file.
+
 Gates, in order: source check (:mod:`.source_check`), ``validate`` without a
 blocking diagnostic, ``describe`` without storeys, ``compile -f dxf`` that
 writes exactly the one expected file, ezdxf audit and ``$INSUNITS``.
@@ -20,6 +23,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -69,7 +73,7 @@ class Diagnostic:
 class CompileResult:
     """``kind`` is one of: ok, banned_source, node_missing, node_too_old,
     vendor_missing, user_error, blocked, tool_error, timeout, output_too_large,
-    bad_output, io_error."""
+    bad_output, io_error, cancelled."""
 
     kind: str
     message: str = ""
@@ -78,6 +82,8 @@ class CompileResult:
     path: Path | None = None  # the DXF, only when ok
     svg: str | None = None  # only from compile_svg
     source: str | None = None  # only from fix_source
+    dxf: bytes | None = None  # only from compile_plan
+    described: dict | None = None  # only from compile_plan: ``describe --json``
 
     @property
     def ok(self) -> bool:
@@ -127,8 +133,13 @@ def find_node() -> list[str]:
     return [str(found)]
 
 
-def _check_version(node: list[str]) -> None:
-    code, out, _ = _run([*node, "--version"], b"", None)
+def _check_cancel(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise _Fail("cancelled", "stopped by the user")
+
+
+def _check_version(node: list[str], cancel: threading.Event | None = None) -> None:
+    code, out, _ = _run([*node, "--version"], b"", None, cancel=cancel)
     match = re.match(rb"v(\d+)\.(\d+)\.(\d+)", out.strip())
     if code != 0 or not match:
         raise _Fail("node_missing", "could not read the Node.js version", exit_code=code)
@@ -161,8 +172,14 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 
 def _run(argv: list[str], stdin: bytes, cwd: Path | None,
-         watch: Path | None = None) -> tuple[int, bytes, bytes]:
-    """Run hidden with a time limit and a size limit; no shell."""
+         watch: Path | None = None,
+         cancel: threading.Event | None = None) -> tuple[int, bytes, bytes]:
+    """Run hidden with a time limit and a size limit; no shell.
+
+    Setting *cancel* kills the process tree and ends the run as ``cancelled``,
+    also when the process had just finished.
+    """
+    _check_cancel(cancel)
     env = {k: v for k, v in os.environ.items()
            if k.upper() not in ("NODE_OPTIONS", "NODE_PATH")}
     extra = {} if os.name == "nt" else {"start_new_session": True}
@@ -178,6 +195,7 @@ def _run(argv: list[str], stdin: bytes, cwd: Path | None,
         deadline = time.monotonic() + TIMEOUT_S
         try:
             while True:
+                _check_cancel(cancel)
                 done = proc.poll() is not None
                 size = os.fstat(fout.fileno()).st_size + os.fstat(ferr.fileno()).st_size
                 written = sum(p.stat().st_size for p in watch.iterdir()) if watch else 0
@@ -191,6 +209,7 @@ def _run(argv: list[str], stdin: bytes, cwd: Path | None,
         finally:
             if proc.poll() is None:
                 _kill_tree(proc)
+        _check_cancel(cancel)
         fout.seek(0)
         ferr.seek(0)
         return proc.returncode, fout.read(), ferr.read()
@@ -199,7 +218,10 @@ def _run(argv: list[str], stdin: bytes, cwd: Path | None,
 class _Session:
     """One source, one Node, one scratch folder."""
 
-    def __init__(self, source: str, scratch: Path):
+    def __init__(self, source: str, scratch: Path,
+                 cancel: threading.Event | None = None):
+        self.cancel = cancel
+        self.described: dict = {}
         problem = check_source(source)
         if problem:
             raise _Fail("banned_source", problem)
@@ -208,7 +230,7 @@ class _Session:
         if not self.cli.is_file():
             raise _Fail("vendor_missing", "the ArchLang compiler files are missing")
         self.node = find_node()
-        _check_version(self.node)
+        _check_version(self.node, cancel)
         self.cwd = scratch / "cwd"  # stays empty: it is also the import root
         self.out = scratch / "out"
         self.cwd.mkdir()
@@ -216,10 +238,10 @@ class _Session:
 
     def call(self, *args: str) -> tuple[int, dict]:
         code, out, _ = _run([*self.node, str(self.cli), *args, "--json"],
-                            self.source, self.cwd, watch=self.out)
+                            self.source, self.cwd, watch=self.out, cancel=self.cancel)
         try:
             data = json.loads(out.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             data = None
         if code not in (0, 2) or not isinstance(data, dict):
             raise _Fail("tool_error", f"the compiler failed (exit code {code})", exit_code=code)
@@ -249,6 +271,7 @@ class _Session:
             raise _Fail("user_error", "the plan has errors", exit_code=code)
         if "levels" in described:
             raise _Fail("banned_source", "multi-storey plans are not supported")
+        self.described = described
         return diagnostics
 
     def compile(self, fmt: str) -> tuple[Path, list[Diagnostic]]:
@@ -301,13 +324,13 @@ def validate_source(source: str) -> CompileResult:
     return _guarded(action)
 
 
-def fix_source(source: str) -> CompileResult:
+def fix_source(source: str, cancel: threading.Event | None = None) -> CompileResult:
     """The compiler's machine-applicable fixes applied to *source*.
 
     The result is only a new text in ``source``; it has passed no gate.
     """
     def action(scratch: Path) -> CompileResult:
-        session = _Session(source, scratch)
+        session = _Session(source, scratch, cancel)
         target = session.out / "fixed.arch"
         code, _ = session.call("fix", "-", "-o", str(target))
         if not target.is_file():  # nothing to apply
@@ -346,6 +369,27 @@ def compile_dxf(source: str, dest: Path | str) -> CompileResult:
                 partial.unlink(missing_ok=True)
             raise _Fail("io_error", f"cannot save the DXF: {exc.strerror}") from None
         return CompileResult("ok", diagnostics=diagnostics, exit_code=0, path=dest)
+
+    return _guarded(action)
+
+
+def compile_plan(source: str, cancel: threading.Event | None = None) -> CompileResult:
+    """DXF bytes, preview SVG and ``describe`` of one source, behind every gate."""
+    def action(scratch: Path) -> CompileResult:
+        session = _Session(source, scratch, cancel)
+        session.validate()
+        made, diagnostics = session.compile("dxf")
+        _check_dxf(made)
+        dxf = made.read_bytes()
+        made.unlink()
+        preview, _ = session.compile("svg")
+        try:
+            svg = preview.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise _Fail("bad_output", "the SVG cannot be read") from None
+        _check_cancel(cancel)
+        return CompileResult("ok", diagnostics=diagnostics, exit_code=0, dxf=dxf, svg=svg,
+                             described=session.described)
 
     return _guarded(action)
 

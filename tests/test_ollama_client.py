@@ -1,5 +1,6 @@
 """The local model client, against a fake server on this computer."""
 
+import http.client
 import json
 import os
 import threading
@@ -148,6 +149,24 @@ def test_one_request_at_a_time_and_cancel():
     assert kinds == ["cancelled"]
     assert _kind(first) == "cancelled"
     assert len(seen) == 1
+
+
+def test_time_that_ran_out_while_connecting_stops_the_request(monkeypatch):
+    connect = http.client.HTTPConnection.connect
+
+    def slow(self):
+        connect(self)
+        time.sleep(0.6)  # the timer fires before the client knows the socket
+
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", slow)
+    with server() as (port, seen):
+        assert _kind(OllamaClient("m", port=port, timeout=0.2)) == "timeout"
+    assert not seen
+
+
+def test_a_deeply_nested_reply_is_a_typed_error():
+    with server(body=b"[" * 100000) as (port, _):
+        assert _kind(OllamaClient("m", port=port)) == "bad_response"
 
 
 @pytest.mark.skipif(not os.environ.get("S2C_LIVE_OLLAMA_MODEL"),

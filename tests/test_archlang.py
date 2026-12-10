@@ -4,6 +4,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import ezdxf
@@ -15,7 +17,7 @@ from sketch2cad.io.dxf_unicode import decode_dxf_unicode, decode_text
 from sketch2cad.io.readers import read_any, render_dxf_png
 
 FAKE = r'''
-import json, os, shutil, sys, time
+import json, os, shutil, subprocess, sys, time
 mode, template = os.environ["FAKE_MODE"], os.environ["FAKE_DXF"]
 args = sys.argv[1:]
 if args == ["--version"]:
@@ -35,6 +37,12 @@ if mode == "notjson":
     sys.exit(0)
 def diag(code, severity="warning"):
     return {"severity": severity, "code": code, "message": "m", "line": 1}
+if mode == "hang_compile" and command == "compile":
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    with open(os.environ["FAKE_PIDS"] + ".tmp", "w") as out:
+        out.write(f"{os.getpid()} {child.pid}")
+    os.replace(os.environ["FAKE_PIDS"] + ".tmp", os.environ["FAKE_PIDS"])
+    time.sleep(60)
 found, code = [], 0
 if mode == "user_error" and command == "validate":
     found, code = [diag("E_PARSE", "error")], 2
@@ -55,6 +63,8 @@ if command == "compile":
         shutil.copy(template, "stray.dxf")
     if mode == "bad_dxf":
         open(target, "w").write("not a drawing")
+    elif target.endswith(".svg"):
+        open(target, "w").write("<svg/>")
     elif mode != "missing_output":
         shutil.copy(template, target)
 print(json.dumps(report))
@@ -84,7 +94,7 @@ def fake(tmp_path, monkeypatch):
     def run(mode, source=PLAN):
         monkeypatch.setenv("FAKE_MODE", mode)
         dest = tmp_path / "result.dxf"
-        return archlang.compile_dxf(source, dest), dest
+        return compiler.compile_dxf(source, dest), dest
 
     return run
 
@@ -131,7 +141,7 @@ def test_timeout_kills_the_process(fake, monkeypatch):
 
 def test_banned_source_never_starts_node(monkeypatch, tmp_path):
     monkeypatch.setattr(compiler, "find_node", lambda: pytest.fail("Node was looked up"))
-    result = archlang.compile_dxf('level 1 {}', tmp_path / "x.dxf")
+    result = compiler.compile_dxf('level 1 {}', tmp_path / "x.dxf")
     assert result.kind == "banned_source"
 
 
@@ -395,3 +405,69 @@ def test_a_quote_after_any_digit_is_refused(glued):
 @pytest.mark.parametrize("source", ['label "room 2" x', 'a2 "b"', '# 5"\nplan "x"'])
 def test_digits_before_a_closing_or_spaced_quote_pass(source):
     assert source_check.check_source(source) is None
+
+
+def _alive(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    handle = kernel.OpenProcess(0x1000, False, pid)  # query limited information
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def test_cancel_kills_a_running_compile_and_its_children(fake, tmp_path, monkeypatch):
+    pids = tmp_path / "pids"
+    monkeypatch.setenv("FAKE_PIDS", str(pids))
+    fake("ok")  # installs the stand-in Node
+    monkeypatch.setenv("FAKE_MODE", "hang_compile")
+    cancel, results = threading.Event(), []
+    thread = threading.Thread(target=lambda: results.append(compiler.compile_plan(PLAN, cancel)))
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not pids.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    running = [int(p) for p in pids.read_text().split()]
+    assert all(_alive(p) for p in running)
+    cancel.set()
+    thread.join(20)
+    assert [(r.kind, r.ok, r.dxf) for r in results] == [("cancelled", False, None)]
+    deadline = time.monotonic() + 10
+    while any(_alive(p) for p in running) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not any(_alive(p) for p in running)
+
+
+def test_a_compile_that_would_pass_is_still_cancelled(fake, monkeypatch):
+    fake("ok")
+    cancel = threading.Event()
+    monkeypatch.setattr(compiler, "_check_dxf", lambda path: cancel.set())
+    result = compiler.compile_plan(PLAN, cancel)
+    assert (result.kind, result.dxf, result.svg) == ("cancelled", None, None), result.message
+
+
+def test_a_plan_compiles_to_bytes_and_a_preview_only(fake, tmp_path):
+    fake("ok")
+    before = sorted(tmp_path.iterdir())
+    result = compiler.compile_plan(PLAN)
+    assert result.ok and result.dxf and result.svg == "<svg/>" and result.path is None
+    assert sorted(tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("mode", ["compile_blocked", "blocked", "user_error", "bad_dxf"])
+def test_a_refused_plan_gives_no_offer(fake, monkeypatch, mode):
+    fake("ok")
+    monkeypatch.setenv("FAKE_MODE", mode)  # compile_blocked: W_DIAGNOSTIC_LIMIT alone
+    result, offer = archlang.build_offer("a room", PLAN)
+    assert not result.ok and offer is None and result.dxf is None
