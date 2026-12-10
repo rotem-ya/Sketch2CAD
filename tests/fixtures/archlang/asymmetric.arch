@@ -1,0 +1,12 @@
+# L-shaped synthetic plan: the small room is bottom-right, so a mirrored axis is visible
+plan "Asymmetric" {
+  units mm
+  grid 50
+  room id=hall at (0,0) size 6000x3000 label "Hall" uses living
+  room id=store at (4000,3000) size 2000x1500 label "Store"
+  walls from rooms exterior 200 partition 100
+  door id=front on hall.top at 800 from start width 900 swing into hall
+  door between hall and store at center width 800 swing into store
+  window on hall.left width 1500
+  dims auto all
+}

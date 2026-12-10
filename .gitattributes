@@ -1,2 +1,3 @@
 # Windows batch files must keep CRLF line endings (cmd mis-handles labels/goto with LF)
 *.bat -text
+third_party/** -text

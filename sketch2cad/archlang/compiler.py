@@ -1,0 +1,311 @@
+"""Run the vendored ArchLang compiler (third_party/archlang) with Node.js.
+
+Every failure is a typed :class:`CompileResult`; a DXF is written to the
+caller's path only after all gates have passed.
+
+Gates, in order: source check (:mod:`.source_check`), ``validate`` without a
+blocking diagnostic, ``describe`` without storeys, ``compile -f dxf`` that
+writes exactly the one expected file, ezdxf audit and ``$INSUNITS``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import ezdxf
+from ezdxf import bbox
+
+from .. import procutil
+from .source_check import check_source
+
+VENDOR_DIR = Path(__file__).resolve().parents[2] / "third_party" / "archlang"
+
+#: lowest Node.js version this wrapper was tested with
+MIN_NODE = (24, 22, 1)
+#: environment variable naming a specific Node.js executable
+NODE_ENV = "S2C_NODE"
+
+TIMEOUT_S = 30.0
+MAX_OUTPUT_BYTES = 4 * 1024 * 1024  # stdout + stderr of one run
+MAX_DXF_BYTES = 20 * 1024 * 1024
+INSUNITS_MM = 4
+
+#: warnings that block the DXF, in addition to every error
+BLOCKING_CODES = frozenset({
+    "W_DOOR_OFF_WALL", "W_WINDOW_OFF_WALL", "W_OPENING_OFF_WALL", "W_ROOM_OVERLAP",
+    "W_SWING_ROOM_NOT_ADJACENT", "W_OPENING_OVERLAP", "W_ROOM_NOT_ENCLOSED",
+    "W_ROOM_OUTSIDE_SHELL", "W_EXTERIOR_RING_OPEN", "W_EMPTY_PLAN", "W_LENGTH_IN_METRES",
+    "W_AREA_AS_LENGTH", "W_FOOTPRINT_TRANSPOSED", "W_DIM_TEXT_MISMATCH", "W_DIAGNOSTIC_LIMIT",
+})
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    severity: str
+    code: str
+    message: str
+    line: int | None = None
+
+    @property
+    def blocking(self) -> bool:
+        return self.severity == "error" or self.code in BLOCKING_CODES
+
+
+@dataclass
+class CompileResult:
+    """``kind`` is one of: ok, banned_source, node_missing, node_too_old,
+    vendor_missing, user_error, blocked, tool_error, timeout, output_too_large,
+    bad_output."""
+
+    kind: str
+    message: str = ""
+    diagnostics: list[Diagnostic] = field(default_factory=list)
+    exit_code: int | None = None
+    path: Path | None = None  # the DXF, only when ok
+    svg: str | None = None  # only from compile_svg
+
+    @property
+    def ok(self) -> bool:
+        return self.kind == "ok"
+
+
+class _Fail(Exception):
+    def __init__(self, kind: str, message: str, **extra):
+        super().__init__(message)
+        self.result = CompileResult(kind, message, **extra)
+
+
+# --- Node.js discovery ------------------------------------------------------
+
+def _standard_nodes() -> list[Path]:
+    if os.name == "nt":
+        roots = [os.environ.get(v) for v in ("ProgramFiles", "ProgramFiles(x86)")]
+        return [Path(r) / "nodejs" / "node.exe" for r in roots if r]
+    return [Path("/usr/local/bin/node"), Path("/usr/bin/node")]
+
+
+def _path_node() -> Path | None:
+    # Not shutil.which: on Windows it also looks in the current directory.
+    name = "node.exe" if os.name == "nt" else "node"
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        folder = Path(entry.strip('"'))
+        if entry and folder.is_absolute():
+            candidate = folder / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
+def find_node() -> list[str]:
+    """The argument list that starts Node: env override, PATH, standard folder.
+
+    A set but wrong override is an error, not a reason to use another Node.
+    """
+    override = os.environ.get(NODE_ENV, "").strip()
+    if override:
+        if not Path(override).is_file():
+            raise _Fail("node_missing", f"{NODE_ENV} does not point to a file")
+        return [override]
+    found = _path_node() or next((p for p in _standard_nodes() if p.is_file()), None)
+    if found is None:
+        raise _Fail("node_missing", "Node.js was not found; install it to use this feature")
+    return [str(found)]
+
+
+def _check_version(node: list[str]) -> None:
+    code, out, _ = _run([*node, "--version"], b"", None)
+    match = re.match(rb"v(\d+)\.(\d+)\.(\d+)", out.strip())
+    if code != 0 or not match:
+        raise _Fail("node_missing", "could not read the Node.js version", exit_code=code)
+    version = tuple(int(g) for g in match.groups())
+    if version < MIN_NODE:
+        need = ".".join(map(str, MIN_NODE))
+        raise _Fail("node_too_old",
+                    f"Node.js {need} or newer is required, found {'.'.join(map(str, version))}")
+
+
+# --- process ----------------------------------------------------------------
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    try:
+        if os.name == "nt":
+            procutil.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                         capture_output=True, timeout=10)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    proc.kill()
+    proc.wait(timeout=10)
+
+
+def _run(argv: list[str], stdin: bytes, cwd: Path | None,
+         watch: Path | None = None) -> tuple[int, bytes, bytes]:
+    """Run hidden with a time limit and a size limit; no shell."""
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() not in ("NODE_OPTIONS", "NODE_PATH")}
+    extra = {} if os.name == "nt" else {"start_new_session": True}
+    with tempfile.TemporaryFile() as fin, tempfile.TemporaryFile() as fout, \
+            tempfile.TemporaryFile() as ferr:
+        fin.write(stdin)
+        fin.seek(0)
+        try:
+            proc = procutil.popen(argv, stdin=fin, stdout=fout, stderr=ferr,
+                                  cwd=cwd, env=env, **extra)
+        except OSError as exc:
+            raise _Fail("node_missing", f"could not start Node.js: {exc.strerror}") from None
+        deadline = time.monotonic() + TIMEOUT_S
+        try:
+            while True:
+                done = proc.poll() is not None
+                size = os.fstat(fout.fileno()).st_size + os.fstat(ferr.fileno()).st_size
+                written = sum(p.stat().st_size for p in watch.iterdir()) if watch else 0
+                if size > MAX_OUTPUT_BYTES or written > MAX_DXF_BYTES:
+                    raise _Fail("output_too_large", "the compiler produced too much output")
+                if done:
+                    break
+                if time.monotonic() > deadline:
+                    raise _Fail("timeout", f"the compiler did not finish in {TIMEOUT_S:g} s")
+                time.sleep(0.02)
+        finally:
+            if proc.poll() is None:
+                _kill_tree(proc)
+        fout.seek(0)
+        ferr.seek(0)
+        return proc.returncode, fout.read(), ferr.read()
+
+
+class _Session:
+    """One source, one Node, one scratch folder."""
+
+    def __init__(self, source: str, scratch: Path):
+        problem = check_source(source)
+        if problem:
+            raise _Fail("banned_source", problem)
+        self.source = source.encode("utf-8")
+        self.cli = VENDOR_DIR / "dist" / "cli.js"
+        if not self.cli.is_file():
+            raise _Fail("vendor_missing", "the ArchLang compiler files are missing")
+        self.node = find_node()
+        _check_version(self.node)
+        self.cwd = scratch / "cwd"  # stays empty: it is also the import root
+        self.out = scratch / "out"
+        self.cwd.mkdir()
+        self.out.mkdir()
+
+    def call(self, *args: str) -> tuple[int, dict]:
+        code, out, _ = _run([*self.node, str(self.cli), *args, "--json"],
+                            self.source, self.cwd, watch=self.out)
+        try:
+            data = json.loads(out.decode("utf-8"))
+        except ValueError:
+            data = None
+        if code not in (0, 2) or not isinstance(data, dict):
+            raise _Fail("tool_error", f"the compiler failed (exit code {code})", exit_code=code)
+        return code, data
+
+    def gate(self, code: int, data: dict) -> list[Diagnostic]:
+        """Diagnostics of a run; raises on a user error or a blocking code."""
+        try:
+            found = [Diagnostic(str(d["severity"]), str(d["code"]), str(d.get("message", "")),
+                                d.get("line")) for d in data["diagnostics"]]
+        except (KeyError, TypeError, AttributeError):
+            raise _Fail("tool_error", "unreadable compiler report", exit_code=code) from None
+        blocking = [d for d in found if d.blocking]
+        if code == 2:
+            raise _Fail("user_error", "the plan has errors", diagnostics=found, exit_code=code)
+        if blocking:
+            names = ", ".join(sorted({d.code for d in blocking}))
+            raise _Fail("blocked", f"the plan is not safe to export: {names}",
+                        diagnostics=found, exit_code=code)
+        return found
+
+    def validate(self) -> list[Diagnostic]:
+        diagnostics = self.gate(*self.call("validate", "-"))
+        code, described = self.call("describe", "-")
+        if code != 0:
+            raise _Fail("user_error", "the plan has errors", exit_code=code)
+        if "levels" in described:
+            raise _Fail("banned_source", "multi-storey plans are not supported")
+        return diagnostics
+
+    def compile(self, fmt: str) -> tuple[Path, list[Diagnostic]]:
+        target = self.out / f"plan.{fmt}"
+        code, data = self.call("compile", "-", "-f", fmt, "-o", str(target))
+        diagnostics = self.gate(code, data)
+        made = sorted(p.name for p in [*self.out.iterdir(), *self.cwd.iterdir()])
+        if made != [target.name] or not target.is_file() or target.stat().st_size == 0:
+            raise _Fail("bad_output", "the compiler did not write the one expected file",
+                        diagnostics=diagnostics, exit_code=code)
+        return target, diagnostics
+
+
+def _check_dxf(path: Path) -> None:
+    try:
+        doc = ezdxf.readfile(path)
+        auditor = doc.audit()
+        extents = bbox.extents(doc.modelspace(), fast=True)
+        units = doc.header.get("$INSUNITS")
+    except Exception as exc:  # any reader failure means: no download
+        raise _Fail("bad_output", f"the DXF cannot be read: {type(exc).__name__}") from None
+    if auditor.has_errors or auditor.has_fixes:
+        raise _Fail("bad_output", "the DXF failed the audit")
+    if units != INSUNITS_MM:
+        raise _Fail("bad_output", "the DXF units are not millimetres")
+    if not extents.has_data or not all(map(math.isfinite, [*extents.extmin, *extents.extmax])):
+        raise _Fail("bad_output", "the DXF has no drawing")
+
+
+# --- public API ---------------------------------------------------------------
+
+def validate_source(source: str) -> CompileResult:
+    with tempfile.TemporaryDirectory(prefix="s2c-arch-") as scratch:
+        try:
+            diagnostics = _Session(source, Path(scratch)).validate()
+        except _Fail as fail:
+            return fail.result
+    return CompileResult("ok", diagnostics=diagnostics, exit_code=0)
+
+
+def compile_dxf(source: str, dest: Path | str) -> CompileResult:
+    """Write the DXF to *dest*, only if every gate passes."""
+    dest = Path(dest)
+    with tempfile.TemporaryDirectory(prefix="s2c-arch-") as scratch:
+        try:
+            session = _Session(source, Path(scratch))
+            session.validate()
+            made, diagnostics = session.compile("dxf")
+            _check_dxf(made)
+            partial = dest.with_name(dest.name + ".part")
+            try:
+                shutil.copyfile(made, partial)
+                os.replace(partial, dest)
+            except OSError as exc:
+                partial.unlink(missing_ok=True)
+                raise _Fail("bad_output", f"cannot save the DXF: {exc.strerror}") from None
+        except _Fail as fail:
+            return fail.result
+    return CompileResult("ok", diagnostics=diagnostics, exit_code=0, path=dest)
+
+
+def compile_svg(source: str) -> CompileResult:
+    """The compiler's own drawing of the plan, behind the same gates."""
+    with tempfile.TemporaryDirectory(prefix="s2c-arch-") as scratch:
+        try:
+            session = _Session(source, Path(scratch))
+            session.validate()
+            made, diagnostics = session.compile("svg")
+            svg = made.read_text(encoding="utf-8")
+        except _Fail as fail:
+            return fail.result
+    return CompileResult("ok", diagnostics=diagnostics, exit_code=0, svg=svg)

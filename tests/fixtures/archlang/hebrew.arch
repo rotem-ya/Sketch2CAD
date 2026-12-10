@@ -1,0 +1,16 @@
+# synthetic Hebrew sample for the tests
+plan "דירה לדוגמה" {
+  units mm
+  grid 50
+  room id=salon at (0,0) size 4500x4000 label "סלון" uses living
+  room id=sleep right-of salon size 3000x3000 label "חדר שינה" uses bedroom
+  room id=kitchen below salon size 2500x2200 label "מטבח" uses kitchen
+  walls from rooms exterior 200 partition 100
+  door on salon.top at center width 900 swing into salon
+  door between salon and sleep at center width 800 swing into sleep
+  door between salon and kitchen at center width 800 swing into kitchen
+  window on salon.left width 1800
+  window on sleep.right width 1200
+  window on kitchen.bottom width 1000
+  dims auto all
+}
