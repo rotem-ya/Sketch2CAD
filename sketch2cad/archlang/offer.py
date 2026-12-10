@@ -22,6 +22,10 @@ from .compiler import CompileResult, compile_plan
 from .numbers import Report, check_numbers
 
 
+#: one save at a time: Windows refuses two renames onto one name at once
+_SAVE_LOCK = threading.Lock()
+
+
 class Refused(Exception):
     """``kind`` is one of: no_offer, no_preview, mismatch, unit_unclear,
     not_confirmed, changed, unticked, bad_tick, io_error."""
@@ -112,10 +116,11 @@ def finalize(offer: Offer | None, confirmation: Confirmation | None, dest: Path 
         raise Refused("changed", "the plan changed since it was checked; check it again")
     _check_ticks(offer, confirmation.ticked)
     dest = Path(dest)
-    partial = dest.with_name(dest.name + ".part")
+    partial = dest.with_name(f"{dest.name}.{uuid.uuid4().hex}.part")
     try:
-        partial.write_bytes(offer.dxf)
-        os.replace(partial, dest)
+        with _SAVE_LOCK:
+            partial.write_bytes(offer.dxf)
+            os.replace(partial, dest)
     except OSError as exc:
         try:
             partial.unlink(missing_ok=True)

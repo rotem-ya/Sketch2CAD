@@ -58,7 +58,9 @@ _NUMBER_WORDS = frozenset(
     "תשעים מאה מאתיים חצי רבע שליש וחצי ורבע two three four five six seven eight nine "
     "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen "
     "twenty thirty half quarter one forty fifty sixty seventy eighty ninety hundred thousand "
-    "שלושת ארבעת חמשת ששת שבעת שמונת תשעת עשרת מאות אלף אלפיים".split())
+    "שלושת ארבעת חמשת ששת שבעת שמונת תשעת עשרת מאות אלף אלפיים "
+    "שתים שלשה שלשת ששה ששת חמשה חמשת זוג זוגות שניהם שתיהם שתיהן שניהן "
+    "both pair couple".split())
 
 #: room words the user may use, beyond the labels of the plan
 _GENERIC_ROOMS = (
@@ -108,7 +110,7 @@ _PAIR_RE = re.compile(
 #: a counted kind of room: how the user writes it, the singular wherever it
 #: appears, the plan's names for it, and names that may or may not be one
 _ROOM_KINDS = (
-    ("bedrooms", "bedroom", ("bedroom", "br", "חדר שינה"),
+    (r"bed[\s\-]?rooms", r"bed[\s\-]?room", ("bedroom", "br", "חדר שינה"),
      ("חדר הורים", "חדר ילדים", "חדר אורחים", "kids room", "guest room", "nursery",
       'ממ"ד', "mamad", "safe room")),
     ("bathrooms", "bathroom", ("bathroom",), ("shower", "toilet", "wc")),
@@ -143,7 +145,10 @@ _QUALIFIERS = frozenset(
     "master main small large big second first front back upper lower kids kid children guest "
     "north south east west a b c d ראשי ראשית קטן קטנה גדול גדולה עליון תחתון א ב ג ד".split())
 _COUNT_RE = re.compile(
-    rf"(?P<n>{_NUM})\s*(?:(?P<extra>more|additional|other)\s+|(?:small|large|big|separate|identical)\s+)?"
+    rf"(?P<n>{_NUM})\s*(?:(?P<extra>more|additional|other)\s+"
+    r"|(?:small|large|big|separate|identical)\s+"
+    # a subset of the type ("2 kids bedrooms"): the user judges the count
+    r"|(?P<subset>kids'?|children'?s?|master|guest|main|en[\s\-]?suite)\s+)?"
     rf"(?P<what>דלתות|חלונות|פתחים|חדרי[\s\-־]+(?P<type>[א-ת]+)|חדרי|חדרים|"
     + "|".join(kind[0] for kind in _ROOM_KINDS)
     + r"|(?:doors|windows|openings|rooms)(?![A-Za-z]))(?![א-ת])", re.IGNORECASE)
@@ -702,7 +707,8 @@ def _clause(check: _Check, request: str, clause: str, previous: _Mention | None,
         if what in _OPENING_KINDS or what in ("doors", "windows", "openings"):
             check.count(what, mention, match.group().strip(), float(match["n"]), each)
         else:
-            extra = bool(match["extra"] or _EXTRA_AFTER.match(clause[match.end():]))
+            extra = bool(match["extra"] or match["subset"]
+                         or _EXTRA_AFTER.match(clause[match.end():]))
             check.room_count(match, request, extra)
         limited(match, since)
         take(match)

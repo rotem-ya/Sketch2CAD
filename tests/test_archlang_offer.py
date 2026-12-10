@@ -124,3 +124,26 @@ def test_cancel_during_the_number_check_gives_no_offer(monkeypatch):
     monkeypatch.setattr(offers, "check_numbers", lambda request, described: cancel.set())
     result, offer = offers.build_offer(REQUEST, SOURCE, cancel)
     assert (result.kind, offer) == ("cancelled", None)
+
+
+def test_concurrent_saves_to_one_destination_do_not_collide(tmp_path):
+    offer = build()
+    confirmation = offers.confirm(offer, offer.report.required_ticks)
+    dest = tmp_path / "plan.dxf"
+    errors = []
+
+    def save():
+        try:
+            for _ in range(20):
+                offers.finalize(offer, confirmation, dest, request=REQUEST, source=SOURCE)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=save) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    assert dest.read_bytes() == offer.dxf
+    assert [p.name for p in tmp_path.iterdir()] == ["plan.dxf"]

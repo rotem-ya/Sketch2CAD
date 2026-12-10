@@ -426,3 +426,31 @@ def test_a_room_inside_an_upper_limit_needs_a_tick(text):
     report = check_numbers(text, plan([("Living", 2000, 2000)]))
     assert {r.outcome for r in report.rows if r.note == "limit"} == {"unbound"}
     assert not report.blocking
+
+
+@pytest.mark.parametrize("text", [
+    "זוג חדרי שינה 3x3", "both bedrooms 3x3", "a pair of bedrooms 3x3",
+    "שתים חדרי שינה 3x3", "שלשה חדרי שינה 3x3", "ושלשת חדרי השינה 3x3",
+    "a couple of bedrooms 3x3",
+])
+def test_pair_words_never_give_a_silent_match(text):
+    report = check_numbers(text, plan([("חדר שינה" if text[0] > "z" else "Bedroom", 3000, 3000)]))
+    assert report.rows
+    assert report.blocking or {r.id for r in report.rows} <= report.required_ticks
+
+
+@pytest.mark.parametrize("text", [
+    "2 kids bedrooms 3x3", "2 master bedrooms 3x3", "2 bed rooms 3x3",
+    "2 children's bedrooms 3x3",
+])
+def test_a_qualified_count_is_not_read_as_a_length(text):
+    report = check_numbers(text, plan([("Bedroom 1", 3000, 3000), ("Bedroom 2", 3000, 3000)]))
+    assert not report.blocking
+    counts = [r for r in report.rows if r.kind == "count"]
+    assert counts and all(r.id in report.required_ticks or r.outcome == "match" for r in counts)
+
+
+def test_an_en_suite_count_is_for_the_user():
+    report = check_numbers("2 en-suite bathrooms", plan([("Bathroom", 2000, 2000)]))
+    assert not report.blocking
+    assert any(r.kind == "count" and r.outcome == "unbound" for r in report.rows)
