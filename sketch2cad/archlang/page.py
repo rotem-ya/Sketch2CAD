@@ -7,6 +7,8 @@ page goes through :func:`~.offer.finalize`.
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import Callable
 
 import streamlit as st
@@ -25,6 +27,12 @@ _CSS = """<style>
 .st-key-t2d_source textarea {direction:ltr; text-align:left; font-family:monospace;}
 </style>"""
 _MARKS = {"match": "✓", "mismatch": "✗", "unit_unclear": "✗"}
+_log = logging.getLogger(__name__)
+
+
+def _plain(text: str) -> str:
+    """Room labels and the user's words are text, not Markdown, in the rows to tick."""
+    return re.sub(r"([\\`*_\[\]()<>~!#|$:{}])", r"\\\1", text)
 
 
 def _box() -> dict:
@@ -41,6 +49,11 @@ def _drop_offer(box: dict) -> None:
 def _edited(name: str) -> None:
     box = _box()
     box[name] = st.session_state[f"t2d_{name}"]
+    if name == "request":
+        # a new description is a new drawing unless the user picks an old one again
+        box["saved"].clear()
+        for key in [k for k in st.session_state if str(k).startswith("t2d_target_")]:
+            del st.session_state[key]
     if box["offer"] is not None:
         box["stale"] = True
     _drop_offer(box)
@@ -48,6 +61,8 @@ def _edited(name: str) -> None:
 
 def _start(model: str) -> None:
     box = _box()
+    if box["job"] is not None and not box["job"].done:
+        return  # a second press of the same button
     _drop_offer(box)
     box.update(kind="", detail="", diagnostics=[], stale=False)
     if not box["request"].strip():
@@ -138,11 +153,12 @@ def _guard_table(offer: Offer, L: str) -> tuple[set[str], bool]:
     ticked = set()
     for row in report.rows:
         text = _row_text(row, L)
+        label = _plain(text)
         if row.id in report.required_ticks:
-            if st.checkbox(text, key=f"t2d_tick_{offer.serial}_{row.id}"):
+            if st.checkbox(label, key=f"t2d_tick_{offer.serial}_{row.id}"):
                 ticked.add(row.id)
         elif row in report.blocking:
-            st.error(text)
+            st.error(label)
         else:
             st.text(text)
     if report.blocking:
@@ -155,6 +171,10 @@ def _guard_table(offer: Offer, L: str) -> tuple[set[str], bool]:
 
 def _save(folder: str, doc_folder: str, ticked: frozenset[str], reindex: Callable) -> None:
     box = _box()
+    offer = box["offer"]
+    if offer is not None:
+        if not st.session_state.get(f"t2d_sure_{offer.serial}"):
+            return  # the confirmation was taken back before the press arrived
     try:
         project = Project.load(folder)
         doc = next((d for d in list_documents(project) if d.folder == doc_folder), None)
@@ -170,7 +190,10 @@ def _save(folder: str, doc_folder: str, ticked: frozenset[str], reindex: Callabl
         # a second press revises this drawing instead of making a twin
         st.session_state[f"t2d_target_{folder}"] = doc.folder
         box["message"] = ("saved", (folder, doc.folder, f"{doc.code} Rev{doc.rev}"))
-        reindex(project, doc)
+        try:
+            reindex(project, doc)
+        except Exception:  # the drawing is already saved; search catches up later
+            _log.exception("could not index the saved drawing")
 
 
 def _progress(L: str) -> None:
@@ -245,9 +268,13 @@ def render(L: str, projects: list[str], current: str | None, go: Callable,
     ticked: set[str] = set()
     data = None
     if offer is not None:
-        if box["preview"] is None:
-            box["preview"] = preview_png(offer.dxf)
-        st.image(box["preview"], width="stretch")
+        try:
+            if box["preview"] is None:
+                box["preview"] = preview_png(offer.dxf)
+            st.image(box["preview"], width="stretch")
+        except Exception as error:  # no picture: show why instead of a traceback
+            _log.exception("could not draw the preview")
+            st.error(f"{T('error')}: {error}")
         if st.toggle(T("t2d_show_svg"), key="t2d_svg"):
             st.image(offer.svg, width="stretch")  # shown as an image, never injected as HTML
         ticked, sure = _guard_table(offer, L)
@@ -257,6 +284,8 @@ def render(L: str, projects: list[str], current: str | None, go: Callable,
                                  source=box["source"])
             except Refused as error:
                 st.warning(T("t2d_x_" + error.kind))
+            except (OSError, ValueError) as error:
+                st.error(f"{T('error')}: {error}")
 
     st.download_button(T("t2d_download"), data or b"", file_name="plan.dxf", key="t2d_download",
                        mime="image/vnd.dxf", disabled=data is None)

@@ -175,3 +175,24 @@ def test_banner_when_node_is_missing(project, monkeypatch):
     at = open_page()
     assert at.error and at.button(key="t2d_create").disabled
     assert at.button(key="t2d_recompile").disabled
+
+
+def test_a_new_description_is_a_new_drawing(project):
+    at = open_page()
+    generate(at)
+    confirm_all(at)
+    at.button(key="t2d_save").click().run()
+    key = f"t2d_target_{project.path}"
+    at.selectbox(key=key).set_value(list_documents(project)[0].folder).run()
+    generate(at, "סלון בגודל 4 על 3 מטר")
+    confirm_all(at)
+    assert at.selectbox(key=key).value == ""
+    at.button(key="t2d_save").click().run()
+    assert not at.exception
+    assert sorted(d.rev for d in list_documents(project)) == ["A", "A"]
+
+
+def test_row_text_is_not_markdown():
+    from sketch2cad.archlang.page import _plain
+
+    assert _plain("![x](http://a) *b* :red[c]") == r"\!\[x\]\(http\://a\) \*b\* \:red\[c\]"
