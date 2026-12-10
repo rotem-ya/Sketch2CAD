@@ -1,8 +1,10 @@
 """Refuse ArchLang constructs that Sketch2CAD does not accept.
 
 The check follows the language's lexing: ``#`` starts a comment, strings are
-``"..."`` with backslash escapes. Banned words count only outside comments and
-strings. It is deliberately strict: anything it cannot lex is refused.
+``"..."`` with backslash escapes, and a number or ``WxH`` size ends where the
+compiler ends it, so a word glued to it is a word of its own. Banned words count
+only outside comments and strings. It is deliberately strict: an unclosed string
+is refused, and a dotted name counts as separate words.
 """
 
 from __future__ import annotations
@@ -14,11 +16,18 @@ MAX_SOURCE_BYTES = 64 * 1024
 #: file access, multiple output files and unbounded scripting
 BANNED_WORDS = frozenset({"import", "level", "component", "place", "for", "while"})
 
+# As in the compiler's lexer: ASCII digits and names; a unit suffix belongs to the
+# number only if no name character follows (or the ``x`` of a ``WxH`` size).
+_NUMBER = (r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+           r"(?:(?:mm|cm|m|ft|in)(?:(?![A-Za-z0-9_])|(?=x\.?[0-9])))?")
+
 _TOKEN = re.compile(
     r"""(?P<comment>\#[^\n]*)
       | (?P<string>"(?:\\[^\n]|[^"\\\n])*")
       | (?P<quote>")
-      | (?P<word>[A-Za-z0-9_]+)
+      | (?P<range>\.\.)
+      | (?P<number>""" + _NUMBER + r"(?:x" + _NUMBER + r""")?)
+      | (?P<word>[A-Za-z_][A-Za-z0-9_]*)
       | (?P<other>.)""",
     re.VERBOSE | re.DOTALL,
 )
@@ -42,6 +51,6 @@ def check_source(source: str) -> str | None:
             return "a text in quotes is not closed on its line"
         if kind == "string" and "{" in value:
             return "'{' is not allowed inside quoted text"
-        if kind == "word" and value.lstrip("0123456789") in BANNED_WORDS:
-            return f"'{value.lstrip('0123456789')}' is not supported"
+        if kind == "word" and value in BANNED_WORDS:
+            return f"'{value}' is not supported"
     return None

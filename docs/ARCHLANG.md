@@ -21,7 +21,8 @@ if not result.ok:
 ```
 
 A DXF is written only when the source check, the compiler's diagnostics and the check of the
-finished drawing all pass. `import`, `level`, `component`, `place`, loops and `{...}` inside text
+finished drawing all pass. A file already at the destination is removed first, so after a failed
+run there is no DXF there (if it cannot be removed, the result is `io_error`). `import`, `level`, `component`, `place`, loops and `{...}` inside text
 are not supported.
 
 Non-Latin text is stored in the DXF as `\U+XXXX` escapes. Sketch2CAD decodes them when it reads or
@@ -29,4 +30,6 @@ renders a drawing; the file itself is left as compiled.
 
 ## Tests
 
-`S2C_REQUIRE_NODE=1` makes the tests that need Node.js fail instead of being skipped.
+`S2C_REQUIRE_NODE=1` makes the tests that need Node.js fail instead of being skipped. Every gate
+run (before a merge or a release) must set it; without it a pass does not show that the compiler
+was tested.

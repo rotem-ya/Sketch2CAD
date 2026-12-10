@@ -18,7 +18,7 @@ from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 from matplotlib.figure import Figure
 
 from . import oda
-from .dxf_unicode import decode_dxf_unicode
+from .dxf_unicode import decode_dxf_unicode, preserved_text
 from .pdf2dxf import has_hebrew, text_lines
 
 PREVIEW_DPI = 150
@@ -114,9 +114,14 @@ def dxf_extents(doc) -> tuple[tuple[float, float], tuple[float, float]] | None:
 
 def render_dxf_png(doc, png: Path | str, *, extents=None, max_px: int = MAX_PX) -> Path:
     """Model space -> PNG on white, max_px on the long side. extents ((x0, y0), (x1, y1)) default
-    to the drawing's own plus a 2% margin. Hebrew text of `doc` is changed for display."""
-    decode_dxf_unicode(doc)
-    _hebrew_for_display(doc)
+    to the drawing's own plus a 2% margin. `doc` is left as it was."""
+    with preserved_text(doc):
+        decode_dxf_unicode(doc)
+        _hebrew_for_display(doc)
+        return _draw_png(doc, png, extents, max_px)
+
+
+def _draw_png(doc, png: Path | str, extents, max_px: int) -> Path:
     if extents is None:
         (x0, y0), (x1, y1) = dxf_extents(doc) or ((0, 0), (1, 1))
         m = 0.02 * max(x1 - x0, y1 - y0, 1e-9)

@@ -1,7 +1,8 @@
 """Run the vendored ArchLang compiler (third_party/archlang) with Node.js.
 
 Every failure is a typed :class:`CompileResult`; a DXF is written to the
-caller's path only after all gates have passed.
+caller's path only after all gates have passed. A file already at that path is
+removed first, so a failed run never leaves an older drawing behind.
 
 Gates, in order: source check (:mod:`.source_check`), ``validate`` without a
 blocking diagnostic, ``describe`` without storeys, ``compile -f dxf`` that
@@ -10,6 +11,7 @@ writes exactly the one expected file, ezdxf audit and ``$INSUNITS``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -19,6 +21,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,7 +68,7 @@ class Diagnostic:
 class CompileResult:
     """``kind`` is one of: ok, banned_source, node_missing, node_too_old,
     vendor_missing, user_error, blocked, tool_error, timeout, output_too_large,
-    bad_output."""
+    bad_output, io_error."""
 
     kind: str
     message: str = ""
@@ -136,17 +139,23 @@ def _check_version(node: list[str]) -> None:
 
 # --- process ----------------------------------------------------------------
 
+def _taskkill() -> str | None:
+    """Full path of the system's taskkill; never looked up by name."""
+    root = os.environ.get("SystemRoot", "")
+    return os.path.join(root, "System32", "taskkill.exe") if root else None
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
-    try:
-        if os.name == "nt":
-            procutil.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                         capture_output=True, timeout=10)
-        else:
+    """Best effort: a failure here must not hide the reason for killing."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if os.name != "nt":
             os.killpg(proc.pid, signal.SIGKILL)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    proc.kill()
-    proc.wait(timeout=10)
+        elif tool := _taskkill():
+            procutil.run([tool, "/T", "/F", "/PID", str(proc.pid)],
+                         capture_output=True, timeout=10)
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        proc.kill()
+        proc.wait(timeout=10)
 
 
 def _run(argv: list[str], stdin: bytes, cwd: Path | None,
@@ -268,44 +277,66 @@ def _check_dxf(path: Path) -> None:
 
 # --- public API ---------------------------------------------------------------
 
+def _guarded(action: Callable[[Path], CompileResult]) -> CompileResult:
+    """Run *action* in a scratch folder; every expected failure becomes a result."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="s2c-arch-",
+                                         ignore_cleanup_errors=True) as scratch:
+            return action(Path(scratch))
+    except _Fail as fail:
+        return fail.result
+    except OSError as exc:
+        return CompileResult("io_error",
+                             f"a file operation failed: {exc.strerror or type(exc).__name__}")
+
+
 def validate_source(source: str) -> CompileResult:
-    with tempfile.TemporaryDirectory(prefix="s2c-arch-") as scratch:
-        try:
-            diagnostics = _Session(source, Path(scratch)).validate()
-        except _Fail as fail:
-            return fail.result
-    return CompileResult("ok", diagnostics=diagnostics, exit_code=0)
+    def action(scratch: Path) -> CompileResult:
+        diagnostics = _Session(source, scratch).validate()
+        return CompileResult("ok", diagnostics=diagnostics, exit_code=0)
+
+    return _guarded(action)
 
 
 def compile_dxf(source: str, dest: Path | str) -> CompileResult:
-    """Write the DXF to *dest*, only if every gate passes."""
+    """Write the DXF to *dest*, only if every gate passes.
+
+    A file already at *dest* is removed before anything else.
+    """
     dest = Path(dest)
-    with tempfile.TemporaryDirectory(prefix="s2c-arch-") as scratch:
+    try:
+        dest.unlink(missing_ok=True)
+    except OSError as exc:
+        return CompileResult("io_error", f"cannot replace the previous DXF: {exc.strerror}")
+
+    def action(scratch: Path) -> CompileResult:
+        session = _Session(source, scratch)
+        session.validate()
+        made, diagnostics = session.compile("dxf")
+        _check_dxf(made)
+        partial = dest.with_name(dest.name + ".part")
         try:
-            session = _Session(source, Path(scratch))
-            session.validate()
-            made, diagnostics = session.compile("dxf")
-            _check_dxf(made)
-            partial = dest.with_name(dest.name + ".part")
-            try:
-                shutil.copyfile(made, partial)
-                os.replace(partial, dest)
-            except OSError as exc:
+            shutil.copyfile(made, partial)
+            os.replace(partial, dest)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
                 partial.unlink(missing_ok=True)
-                raise _Fail("bad_output", f"cannot save the DXF: {exc.strerror}") from None
-        except _Fail as fail:
-            return fail.result
-    return CompileResult("ok", diagnostics=diagnostics, exit_code=0, path=dest)
+            raise _Fail("io_error", f"cannot save the DXF: {exc.strerror}") from None
+        return CompileResult("ok", diagnostics=diagnostics, exit_code=0, path=dest)
+
+    return _guarded(action)
 
 
 def compile_svg(source: str) -> CompileResult:
     """The compiler's own drawing of the plan, behind the same gates."""
-    with tempfile.TemporaryDirectory(prefix="s2c-arch-") as scratch:
+    def action(scratch: Path) -> CompileResult:
+        session = _Session(source, scratch)
+        session.validate()
+        made, diagnostics = session.compile("svg")
         try:
-            session = _Session(source, Path(scratch))
-            session.validate()
-            made, diagnostics = session.compile("svg")
             svg = made.read_text(encoding="utf-8")
-        except _Fail as fail:
-            return fail.result
-    return CompileResult("ok", diagnostics=diagnostics, exit_code=0, svg=svg)
+        except UnicodeDecodeError:
+            raise _Fail("bad_output", "the SVG cannot be read") from None
+        return CompileResult("ok", diagnostics=diagnostics, exit_code=0, svg=svg)
+
+    return _guarded(action)

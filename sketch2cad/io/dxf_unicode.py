@@ -7,6 +7,7 @@ Decode a document that is only read or rendered; do not save it back.
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 
 _RUN = re.compile(r"(?:\\U\+[0-9A-Fa-f]{4})+")
 
@@ -19,6 +20,28 @@ def decode_text(text: str) -> str:
         return "".join(f"\\U+{ord(c):04X}" if "\ud800" <= c <= "\udfff" else c for c in joined)
 
     return _RUN.sub(run, text)
+
+
+@contextmanager
+def preserved_text(doc):
+    """Text of *doc* may be changed inside the block; it is put back on exit."""
+    saved = []
+    for block in doc.blocks:
+        for e in block:
+            for t in (e, *(e.attribs if e.dxftype() == "INSERT" else ())):
+                kind = t.dxftype()
+                if kind == "MTEXT":
+                    saved.append((t, t.text))
+                elif kind in ("TEXT", "ATTRIB", "ATTDEF", "DIMENSION") and t.dxf.hasattr("text"):
+                    saved.append((t, t.dxf.text))
+    try:
+        yield doc
+    finally:
+        for t, value in saved:
+            if t.dxftype() == "MTEXT":
+                t.text = value
+            else:
+                t.dxf.text = value
 
 
 def decode_dxf_unicode(doc):

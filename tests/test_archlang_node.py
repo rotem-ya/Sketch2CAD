@@ -22,12 +22,12 @@ from sketch2cad.io.readers import read_any, render_dxf_png
 
 FIXTURES = Path(__file__).parent / "fixtures" / "archlang"
 CLI = compiler.VENDOR_DIR / "dist" / "cli.js"
-HEBREW_LABELS = ["סלון", "חדר שינה", "מטבח"]
+HEBREW_LABELS = ["סלון", "חדר שינה", "מטבח", "חדר 2"]
 
 #: doors, windows, DIMENSION entities, extent of the exterior wall lines
 EXPECTED = {
     "two_rooms": (2, 2, 18, (-100, -3600, 7100, 100)),
-    "hebrew": (3, 3, 30, (-100, -6300, 7600, 100)),
+    "hebrew": (4, 4, 32, (-100, -6300, 7600, 100)),
     "asymmetric": (2, 1, 17, (-100, -4600, 6100, 100)),
 }
 
@@ -153,6 +153,26 @@ def test_svg_of_the_same_plan(node):
     result = archlang.compile_svg(_source("hebrew"))
     assert result.ok and result.svg.lstrip().startswith("<svg")
     assert all(label in result.svg for label in HEBREW_LABELS)
+
+
+#: a loop glued to a size: the compiler reads a dimension and then ``for``
+GLUED_LOOP = """plan "x" {
+ units mm
+ room id=a at (0,0) size 3000x3000for i in 1..3 {
+  room at (i*3000,0) size 3000x3000 label "L"
+ }
+ walls from rooms exterior 200 partition 100
+ door on a.left at center width 900
+}
+"""
+
+
+def test_a_loop_glued_to_a_size_is_refused_before_compile(node, tmp_path, monkeypatch):
+    assert _cli(node, "validate", "-", stdin=GLUED_LOOP).returncode == 0  # the compiler takes it
+    monkeypatch.setattr(compiler, "_run", lambda *a, **k: pytest.fail("the compiler was run"))
+    result = archlang.compile_dxf(GLUED_LOOP, tmp_path / "loop.dxf")
+    assert (result.kind, result.message) == ("banned_source", "'for' is not supported")
+    assert not list(tmp_path.iterdir())
 
 
 def test_real_errors_and_blocking_warnings_give_no_dxf(node, tmp_path):

@@ -1,15 +1,18 @@
 """ArchLang wrapper: source check and every failure path, with a fake Node.js."""
+import os
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import ezdxf
 import pytest
 
 from sketch2cad import archlang
-from sketch2cad.archlang import compiler
+from sketch2cad.archlang import compiler, source_check
 from sketch2cad.io.dxf_unicode import decode_dxf_unicode, decode_text
-from sketch2cad.io.readers import read_any
+from sketch2cad.io.readers import read_any, render_dxf_png
 
 FAKE = r'''
 import json, os, shutil, sys, time
@@ -184,6 +187,140 @@ def test_check_source_refuses(source):
 ])
 def test_check_source_ignores_comments_and_strings(source):
     assert archlang.check_source(source) is None
+
+
+#: ``{}`` is the banned word; the compiler reads each of these as a word of its own
+GLUED = ["3000x3000{}", "3000{}", "0.5{}", ".5{}", "3000x.5{}", "3mx4{}", "3000mmx3000{}",
+         "...{}", "1..{}", "...5{}", "1.{}", "({}", '"a"{}', "a.{}"]
+
+
+@pytest.mark.parametrize("word", sorted(source_check.BANNED_WORDS))
+@pytest.mark.parametrize("shape", GLUED)
+def test_a_banned_word_glued_to_something_is_refused(shape, word):
+    source = f"room id=a at (0,0) size {shape.format(word)} x"
+    assert archlang.check_source(source) == f"'{word}' is not supported"
+
+
+@pytest.mark.parametrize("source", [
+    "size 3000x3000 form", "size 3000x3000mm", "size 3mx4m", "size 12ftx10ft", "size 12ft6inx10ft",
+    "id=x3000for id=for2 id=_level id=levels id=3000_for", "size 3000mfor",
+    'label "3000x3000for"  # 3000x3000component ...import',
+])
+def test_check_source_accepts_sizes_and_longer_names(source):
+    assert archlang.check_source(source) is None
+
+
+@pytest.mark.parametrize("mode, source", [
+    ("blocked", PLAN), ("exit1", PLAN), ("missing_output", PLAN), ("ok", "level 1 {}"),
+])
+def test_a_failed_run_leaves_no_older_dxf(fake, mode, source):
+    result, dest = fake("ok")
+    assert result.ok and dest.exists()
+    result, dest = fake(mode, source)
+    assert not result.ok and not dest.exists()
+
+
+def _os_error(*_args, **_kwargs):
+    raise PermissionError(13, "denied")
+
+
+def test_a_dest_that_cannot_be_removed_is_typed(fake, monkeypatch):
+    monkeypatch.setattr(Path, "unlink", _os_error)
+    result, _ = fake("ok")
+    assert (result.kind, result.path) == ("io_error", None)
+
+
+@pytest.mark.parametrize("owner, name", [
+    (tempfile, "TemporaryDirectory"), (tempfile, "TemporaryFile"), (Path, "mkdir"),
+    (Path, "iterdir"), (shutil, "copyfile"), (os, "replace"),
+])
+def test_os_errors_are_typed(fake, monkeypatch, owner, name):
+    fake("ok")  # creates what the fixture itself needs
+    monkeypatch.setattr(owner, name, _os_error)
+    result, dest = fake("ok")
+    monkeypatch.undo()
+    assert (result.kind, result.path) == ("io_error", None), result.message
+    assert not dest.exists()
+
+
+def test_a_failing_cleanup_of_the_partial_file_is_typed(fake, monkeypatch):
+    unlink = Path.unlink
+
+    def fail_for_partial(self, *args, **kwargs):
+        if self.name.endswith(".part"):
+            _os_error()
+        unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_for_partial)
+    monkeypatch.setattr(os, "replace", _os_error)
+    result, dest = fake("ok")
+    assert result.kind == "io_error" and not dest.exists()
+
+
+@pytest.mark.parametrize("error", [PermissionError(13, "denied"),
+                                   subprocess.TimeoutExpired("node", 10)])
+def test_a_process_that_does_not_die_keeps_the_timeout_result(fake, monkeypatch, error):
+    monkeypatch.setattr(compiler, "TIMEOUT_S", 1.0)
+    wait = subprocess.Popen.wait
+    started = []
+
+    def stuck(self, timeout=None):
+        if timeout == 10 and "sleep_marker" not in started:
+            wait(self, timeout)  # really reap it, then report a failure
+            if any("fake_node.py" in str(a) for a in self.args):
+                started.append("sleep_marker")
+                raise error
+        return wait(self, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", stuck)
+    result, dest = fake("sleep")
+    assert started and result.kind == "timeout" and not dest.exists()
+
+
+def test_taskkill_is_started_by_its_full_system_path(monkeypatch, tmp_path):
+    calls, killed = [], []
+
+    class Proc:
+        pid = 4321
+
+        def kill(self):
+            killed.append(True)
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(compiler.procutil, "run", lambda argv, **k: calls.append(argv))
+    monkeypatch.setattr(compiler.os, "name", "nt")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    compiler._kill_tree(Proc())
+    expected = os.path.join(str(tmp_path), "System32", "taskkill.exe")
+    monkeypatch.delenv("SystemRoot")
+    compiler._kill_tree(Proc())
+    monkeypatch.undo()
+    assert [c[0] for c in calls] == [expected] and len(killed) == 2
+
+
+def test_render_leaves_the_callers_document_alone(tmp_path):
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    esc, heb = r"\U+05D0\U+05D1 2", "אב 2"
+    block = doc.blocks.new("B")
+    attdef = block.add_attdef("T", (0, 0), heb)
+    attrib = msp.add_blockref("B", (0, 0)).add_attrib("T", esc)
+    text = msp.add_text(esc, height=100)
+    mtext = msp.add_mtext(heb + r"\P" + esc)
+    dim = msp.add_linear_dim(base=(0, 500), p1=(0, 0), p2=(1000, 0), text=esc)
+    dim.render()
+
+    def texts():
+        return [text.dxf.text, mtext.text, attdef.dxf.text, attrib.dxf.text,
+                dim.dimension.dxf.text,
+                *(e.dxf.text if e.dxftype() == "TEXT" else e.text
+                  for b in doc.blocks for e in b if e.dxftype() in ("TEXT", "MTEXT"))]
+
+    before = texts()
+    render_dxf_png(doc, tmp_path / "a.png")
+    assert texts() == before
 
 
 def test_decode_escapes():
