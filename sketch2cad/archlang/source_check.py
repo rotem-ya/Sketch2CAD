@@ -4,7 +4,8 @@ The check follows the language's lexing: ``#`` starts a comment, strings are
 ``"..."`` with backslash escapes, and a number or ``WxH`` size ends where the
 compiler ends it, so a word glued to it is a word of its own. Banned words count
 only outside comments and strings. It is deliberately strict: an unclosed string
-is refused, and a dotted name counts as separate words.
+is refused, a dotted name counts as separate words, and a quote right after a
+number is refused (the compiler reads it as an imperial mark, not as a string).
 """
 
 from __future__ import annotations
@@ -53,6 +54,9 @@ def check_source(source: str) -> str | None:
             return "a text in quotes is not closed on its line"
         if kind == "string" and "{" in value:
             return "'{' is not allowed inside quoted text"
+        if (kind == "number" and value[-1].isdigit()
+                and text.startswith(('"', "'"), match.end())):
+            return "a quote right after a number (an inch or feet mark) is not supported"
         if kind == "word" and value in BANNED_WORDS:
             return f"'{value}' is not supported"
     return None

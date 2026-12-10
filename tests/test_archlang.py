@@ -352,3 +352,31 @@ def test_read_path_decodes_without_touching_the_file(tmp_path):
     info = read_any(path, tmp_path / "out")
     assert "סלון" in info.text and "\\U+" not in info.text
     assert info.preview_png and path.read_bytes() == before
+
+
+# The compiler reads a quote right after a number as an imperial mark, not as the
+# start of a string, so the words that follow it are code.
+@pytest.mark.parametrize("mark", ['"', "'"])
+@pytest.mark.parametrize("source", [
+    'grid 12{m}import "x.arch": * 5',
+    'grid 12{m}for i in 0..3 \n{{ }}',
+    'grid 12{m}while true \n{{ }}',
+    'grid 12{m}component a() \n{{ }}',
+    'grid 12{m}place a() at (0,0)',
+    'grid 3x4{m}import "x.arch": *',
+    'grid .5{m}import "x.arch": *',
+    "grid 12'6{m}import \"x.arch\": *",
+])
+def test_a_quote_after_a_number_cannot_hide_words(source, mark):
+    reason = archlang.check_source(source.format(m=mark))
+    assert reason and "after a number" in reason
+
+
+@pytest.mark.parametrize("source", [
+    'room label "12" size 3000x3000 # 12" pipe',
+    'title { number "A-12" }',
+    'room id=a2 label "x"',
+    'grid 12 "import"',
+])
+def test_quotes_that_are_strings_still_pass(source):
+    assert archlang.check_source(source) is None
