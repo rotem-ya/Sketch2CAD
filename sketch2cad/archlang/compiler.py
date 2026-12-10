@@ -150,6 +150,15 @@ def _check_version(node: list[str], cancel: threading.Event | None = None) -> No
                     f"Node.js {need} or newer is required, found {'.'.join(map(str, version))}")
 
 
+def node_problem() -> CompileResult | None:
+    """Why the compiler cannot run on this computer (node_missing / node_too_old), or ``None``."""
+    try:
+        _check_version(find_node())
+    except _Fail as fail:
+        return fail.result
+    return None
+
+
 # --- process ----------------------------------------------------------------
 
 def _taskkill() -> str | None:

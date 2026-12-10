@@ -48,6 +48,27 @@ def _loopback(host: str) -> str:
     raise OllamaError("bad_host", "only a model server on this computer is allowed")
 
 
+def installed_models(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
+                     timeout: float = 5.0) -> list[str]:
+    """Names of the models already installed in the local server (embedding models left out)."""
+    connection = http.client.HTTPConnection(_loopback(host), int(port), timeout=timeout)
+    try:
+        connection.request("GET", "/api/tags")
+        response = connection.getresponse()
+        body = response.read(MAX_RESPONSE_BYTES + 1)
+        if response.status != 200 or len(body) > MAX_RESPONSE_BYTES:
+            raise OllamaError("bad_response", "the model server did not list its models")
+        names = [str(item["name"]) for item in json.loads(body.decode("utf-8"))["models"]]
+    except (OSError, http.client.HTTPException) as exc:
+        raise OllamaError("unreachable", "the local model server did not answer "
+                          f"({type(exc).__name__})") from None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise OllamaError("bad_response", "the model server sent an unreadable list") from None
+    finally:
+        connection.close()
+    return sorted(n for n in names if "embed" not in n.lower())
+
+
 class OllamaClient:
     def __init__(self, model: str = DEFAULT_MODEL, *, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
                  timeout: float = CALL_TIMEOUT_S, budget: float = BUDGET_S,
