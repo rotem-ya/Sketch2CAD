@@ -34,9 +34,11 @@ renders a drawing; the file itself is left as compiled.
 from sketch2cad.archlang.generate import generate
 from sketch2cad.llm import OllamaClient
 
-client = OllamaClient("<name of an installed model>")
+client = OllamaClient()  # gemma3:12b, or the name of another installed model
 result = generate("two rooms, 4 x 3 m and 3 x 3 m", client.chat, "plan.dxf")
 ```
+
+In the model's reply, a double quote between two Hebrew letters is replaced by `״` before compiling.
 
 `OllamaClient` talks only to an Ollama server on this computer (loopback address, standard port
 unless another is given), with temperature 0, a fixed seed, a time limit per call, a total time

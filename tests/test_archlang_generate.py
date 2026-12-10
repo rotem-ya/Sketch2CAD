@@ -148,3 +148,8 @@ def test_unwritable_destination(compiler, tmp_path):
     result = gen.generate("a room", Model(fence("good")), tmp_path)  # a directory
     assert (result.kind, result.compile_kind) == ("compile_failed", "io_error")
 
+
+
+def test_a_quote_inside_a_hebrew_abbreviation_becomes_gershayim(compiler, tmp_path):
+    result = gen.generate("a room", Model(fence('good label "ממ"ד" "x"')), tmp_path / "a.dxf")
+    assert result.ok and result.source == 'good label "ממ״ד" "x"\n'

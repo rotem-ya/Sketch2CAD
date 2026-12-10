@@ -24,6 +24,8 @@ MAX_FIELD_CHARS = 200
 MAX_ECHO_CHARS = 8000  # of the previous reply, sent back with the feedback
 
 _FENCE = re.compile(r"^[ \t]*```[\w+-]*[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
+#: a double quote typed inside a Hebrew abbreviation; it can never delimit a text
+_HEBREW_QUOTE = re.compile('(?<=[א-ת])"(?=[א-ת])')
 _ONE_BLOCK = "Reply with exactly one fenced code block that holds the whole plan."
 #: compiler results the model can repair; anything else ends the run
 _REPAIRABLE = frozenset({"user_error", "blocked", "banned_source"})
@@ -131,7 +133,7 @@ def generate(request: str, chat: Callable[[list[dict]], str], dest: Path | str,
             signature: object = ("no_code_block", reply)
             feedback = _ONE_BLOCK
         else:
-            source, result = _compile(source, dest)
+            source, result = _compile(_HEBREW_QUOTE.sub("״", source), dest)
             if result.ok:
                 return GenerateResult("ok", source=source, diagnostics=result.diagnostics,
                                       attempts=attempt, path=result.path, compile_kind="ok")

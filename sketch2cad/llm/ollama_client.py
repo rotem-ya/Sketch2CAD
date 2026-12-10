@@ -17,6 +17,7 @@ import time
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 11434  # Ollama's standard port
+DEFAULT_MODEL = "gemma3:12b"  # used only if the user already installed it
 CALL_TIMEOUT_S = 180.0
 BUDGET_S = 480.0
 NUM_CTX = 8192
@@ -48,7 +49,7 @@ def _loopback(host: str) -> str:
 
 
 class OllamaClient:
-    def __init__(self, model: str, *, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
+    def __init__(self, model: str = DEFAULT_MODEL, *, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
                  timeout: float = CALL_TIMEOUT_S, budget: float = BUDGET_S,
                  num_ctx: int = NUM_CTX, seed: int = SEED, think: bool | None = False):
         self.model = model
