@@ -12,7 +12,7 @@ cannot be ticked); ``swapped``, ``assumed`` and ``unbound`` (need a tick).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 TOLERANCE_MM = 1.0
 AREA_TOLERANCE_M2 = 0.05
@@ -31,7 +31,7 @@ class Row:
     asked: str = ""  # the user's own words
     expected: tuple[float, ...] = ()  # millimetres, m² for areas, a count for counts
     actual: tuple[float, ...] = ()
-    note: str = ""  # unit_assumed, room_not_in_plan
+    note: str = ""  # unit_assumed, room_not_in_plan, not_in_plan, one_more_room, limit
 
 
 @dataclass(frozen=True)
@@ -105,9 +105,60 @@ _AREA_RE = re.compile(rf"(?P<n>{_NUM})\s*{_AREA}", re.IGNORECASE)
 _PAIR_RE = re.compile(
     rf"(?P<a>{_NUM})\s*(?P<ua>{_UNIT})?\s*(?:x|×|\*|על(?![א-ת])|by(?![A-Za-z]))\s*"
     rf"(?P<b>{_NUM})(?:\s*(?P<ub>{_UNIT}))?", re.IGNORECASE)
+#: a counted kind of room: how the user writes it, the singular wherever it
+#: appears, the plan's names for it, and names that may or may not be one
+_ROOM_KINDS = (
+    ("bedrooms", "bedroom", ("bedroom", "br", "חדר שינה"),
+     ("חדר הורים", "חדר ילדים", "חדר אורחים", "kids room", "guest room", "nursery",
+      'ממ"ד', "mamad", "safe room")),
+    ("bathrooms", "bathroom", ("bathroom",), ("shower", "toilet", "wc")),
+    ("toilets", "toilet", ("toilet", "wc"), ("bathroom",)),
+    ("kitchens", "kitchen", ("kitchen",), ()),
+    ("balconies", "balcon", ("balcony",), ()),
+    ("offices", "office", ("office",), ("study",)),
+    ("studies", "stud(?:y|ies)", ("study",), ("office",)),
+    ("garages", "garage", ("garage",), ()),
+    (r"living\s+rooms", r"living\s+room", ("living",), ()),
+    ("שירותים", "שירותים", ("שירותים", "שרותים"), ("חדר רחצה", "חדר אמבטיה")),
+    ("שרותים", "שרותים", ("שירותים", "שרותים"), ("חדר רחצה", "חדר אמבטיה")),
+    ("סלונים", "סלון", ("סלון",), ()),
+    ("מטבחים", "מטבח", ("מטבח",), ()),
+    ("מרפסות", "מרפס", ("מרפסת",), ()),
+    ("משרדים", "משרד", ("משרד",), ("חדר עבודה",)),
+    ("מחסנים", "מחסן", ("מחסן",), ()),
+    ("מקלחות", "מקלח", ("מקלחת",), ("חדר רחצה", "אמבטיה")),
+    ("אמבטיות", "אמבטי", ("אמבטיה",), ("חדר רחצה", "חדר אמבטיה", "מקלחת")),
+)
+#: "חדרי X": names that are X, and names that may be
+_HEBREW_ROOMS = {
+    "שינה": (("חדר שינה", "bedroom", "br"), ("חדר הורים", "חדר ילדים", "חדר אורחים", 'ממ"ד')),
+    "רחצה": (("חדר רחצה", "חדר אמבטיה"), ("אמבטיה", "מקלחת", "שירותים")),
+    "אמבטיה": (("חדר אמבטיה", "חדר רחצה"), ("אמבטיה", "מקלחת")),
+    "עבודה": (("חדר עבודה",), ("משרד",)),
+    "ילדים": (("חדר ילדים",), ("חדר שינה",)),
+    "הורים": (("חדר הורים",), ("חדר שינה",)),
+}
+#: words that do not change what kind of room a label names
+_QUALIFIERS = frozenset(
+    "master main small large big second first front back upper lower kids kid children guest "
+    "north south east west a b c d ראשי ראשית קטן קטנה גדול גדולה עליון תחתון א ב ג ד".split())
 _COUNT_RE = re.compile(
-    rf"(?P<n>{_NUM})\s*(?P<what>דלתות|חלונות|פתחים|חדרי|חדרים|"
-    rf"(?:doors|windows|openings|bedrooms|rooms)(?![A-Za-z]))", re.IGNORECASE)
+    rf"(?P<n>{_NUM})\s*(?:(?P<extra>more|additional|other)\s+|(?:small|large|big|separate|identical)\s+)?"
+    rf"(?P<what>דלתות|חלונות|פתחים|חדרי[\s\-־]+(?P<type>[א-ת]+)|חדרי|חדרים|"
+    + "|".join(kind[0] for kind in _ROOM_KINDS)
+    + r"|(?:doors|windows|openings|rooms)(?![A-Za-z]))(?![א-ת])", re.IGNORECASE)
+_EXTRA_AFTER = re.compile(r"^\s*(?:נוספים|נוספות|אחרים|אחרות)(?![א-ת])")
+#: "at least 3x3": a limit, not the size itself
+_LIMIT_BEFORE = re.compile(
+    r"(?<![\w])(?:[ו]?(?:לפחות|לכל הפחות|לכל היותר|מינימום|מקסימום|מינימלית?|מקסימלית?|מעל|עד|"
+    r"(?:לא )?(?:יותר|פחות) מ)|at least|at most|minimum|maximum|min\.?|max\.?|over|"
+    r"(?:no )?(?:more|less) than|up to)(?:\s+(?:של|of))?\s*[:=]?(?:\s+(?:a|an|the))?\s*$",
+    re.IGNORECASE)
+_LIMIT_AFTER = re.compile(
+    rf"^\s*(?:(?:{_UNIT})(?![\w])\s*)?(?:לפחות|לכל הפחות|לכל היותר|מינימום|מקסימום|ומעלה|"
+    r"at least|minimum|maximum|or more|or larger|or bigger)(?=\s*(?:$|[).:]))", re.IGNORECASE)
+_AT_MOST = re.compile(r"היותר|מקסימ|עד|לא יותר|פחות מ(?<!לא פחות מ)|at most|max|up to|"
+                      r"(?<!no )less than|no more than")
 _SINGLE_RE = re.compile(rf"(?P<n>{_NUM})(?:\s*(?P<u>{_UNIT}))?", re.IGNORECASE)
 _WIDTH = r"(?:רוחבו|רוחבה|רוחב|width|wide)"
 _DEPTH = r"(?:אורכו|אורכה|אורך|עומקו|עומקה|עומק|depth|deep|length|long)"
@@ -139,7 +190,9 @@ def _normalize(text: str) -> str:
     text = re.sub(r"""(\d+)\s*(?:m(?![a-z])|מטרים|מטר|מ')\s*(?:and |ו-?\s*)?(\d{1,2})\s*(?:cm|ס"מ)(?=\s*(?:$|[,.;
 ]|(?:x|×|\*|by|על)(?![A-Za-zא-ת])))""",
                   lambda m: f"{int(m[1]) + int(m[2]) / 100:g}m", text)  # 4m 50cm
-    return re.sub(r"(?<=[א-ת])-(?=\d)", " ", text)  # ב-4
+    text = re.sub(r"(?<=[א-ת])-(?=\.?\d)", " ", text)  # ב-4
+    text = re.sub(r"[^\S\n]{2,}", " ", text)  # long runs of spaces make the patterns crawl
+    return re.sub(r"(?<![\w.])\.(?=\d)", "0.", text)  # .5
 
 
 def _clauses(text: str) -> list[str]:
@@ -412,18 +465,87 @@ class _Check:
 
     def count(self, what: str, mention: _Mention | None, asked: str, value: float,
               each: bool) -> None:
-        what = what.lower()
+        """Doors, windows and openings."""
         kind = _OPENING_KINDS.get(what) or what.rstrip("s")
-        if kind in ("door", "window", "opening") and not each:
-            found, room = self._openings(kind, mention)
-            outcome = "match" if len(found) == value else "mismatch"
-            self.add("count", outcome, room=room, asked=asked, expected=(value,),
-                     actual=(float(len(found)),))
+        found, room = self._openings(kind, mention)
+        if each:
+            self.add("count", "unbound", asked=asked, expected=(value,),
+                     actual=(float(len(self._openings(kind, None)[0])),))
             return
-        # "3 rooms" is counted in many ways: equal is a match, anything else is the user's call
-        total = float(len(self.rooms))
-        outcome = "match" if kind in ("חדרים", "חדרי", "room") and total == value else "unbound"
-        self.add("count", outcome, asked=asked, expected=(value,), actual=(total,))
+        outcome = "match" if len(found) == value else "mismatch"
+        self.add("count", outcome, room=room, asked=asked, expected=(value,),
+                 actual=(float(len(found)),))
+
+    def rooms_named(self, names: tuple[str, ...]) -> tuple[set[int], set[int]]:
+        """Rooms that are one of *names* ("Master bedroom 2"), and rooms whose label only
+        mentions one ("Kitchen pantry")."""
+        sure, mentioned = set(), set()
+        for wanted in map(_name, names):
+            for index in range(len(self.rooms)):
+                # "Bedroom1" and "Bedroom_1" are numbered bedrooms
+                name = _name(re.sub(r"(?<=[^\W\d_])(?=\d)|_", " ", self.label(index)))
+                for start in range(len(name) - len(wanted) + 1):
+                    if all(_same_word(name[start + k], word) for k, word in enumerate(wanted)):
+                        rest = name[:start] + name[start + len(wanted):]
+                        plain = all(w.isdigit() or w in _QUALIFIERS
+                                    or (w.startswith("ה") and w[1:] in _QUALIFIERS) for w in rest)
+                        (sure if plain else mentioned).add(index)
+        return sure, mentioned - sure
+
+    def room_count(self, match: re.Match, request: str, extra: bool) -> None:
+        """"2 bedrooms": the rooms of that type, never all the rooms of the plan."""
+        value, asked = float(match["n"]), match.group().strip()
+        what, kind = match["what"].lower(), match["type"]
+        if not kind and what in ("חדרים", "חדרי", "rooms"):
+            # kitchens and the like may or may not be among "3 rooms"
+            others = any(re.search(rf"(?<![\w])[{_PREFIXES}]{{0,2}}{re.escape(g)}(?![\w])",
+                                   request, re.IGNORECASE)
+                         for g in _GENERIC_ROOMS if g not in ("חדר", "room"))
+            total = float(len(self.rooms))
+            outcome = "match" if total == value and not others and not extra else "unbound"
+            self.add("count", outcome, asked=asked, expected=(value,), actual=(total,))
+            return
+        if kind:
+            if kind not in _HEBREW_ROOMS and kind.startswith("ה"):
+                kind = kind[1:]
+            exact, maybe = _HEBREW_ROOMS.get(kind, ((f"חדר {kind}", kind), ()))
+            again = rf"חדרי?[\s\-־]+ה?{kind}"
+            label = f"חדר {kind}"
+        else:
+            _, again, exact, maybe = next(k for k in _ROOM_KINDS
+                                          if re.fullmatch(k[0], what, re.IGNORECASE))
+            label = exact[0]
+        sure, mentioned = self.rooms_named(exact)
+        # a bare "חדר 2" may be a bedroom
+        plain = {i for i, n in enumerate(self.names)
+                 if n[:1] in (("חדר",), ("room",)) and all(w.isdigit() for w in n[1:])}
+        maybes = set().union(*self.rooms_named(maybe))
+        possible = (mentioned | maybes | (plain if "bedroom" in exact else set())) - sure
+        repeated = len(re.findall(again, request, re.IGNORECASE)) > 1  # "…and one more"
+        if len(sure) == value and not possible and not extra and not repeated:
+            outcome = "match"
+        elif extra or len(sure) <= value <= len(sure) + len(possible) \
+                or (repeated and len(sure) > value):
+            outcome = "unbound"
+        else:
+            outcome = "mismatch"
+        self.add("count", outcome, room=label, asked=asked, expected=(value,),
+                 actual=(float(len(sure)),))
+
+    def limit(self, since: int, word: str) -> None:
+        """The rows from *since* come from "at least ..." and the like. A plan on the
+        wrong side of the limit stays a mismatch; anything else is for the user."""
+        most = bool(_AT_MOST.search(word))
+        for i in range(since, len(self.rows)):
+            row = self.rows[i]
+            if row.outcome == "mismatch" and row.actual and row.expected:
+                asked, got = sorted(row.expected), sorted(row.actual)
+                if len(asked) != len(got):
+                    asked, got = [asked[0]], [got[0] if most else got[-1]]
+                if any(g > a if most else g < a for a, g in zip(asked, got)):
+                    continue
+            if row.outcome != "unit_unclear" and row.note != "room_not_in_plan":
+                self.rows[i] = replace(row, outcome="unbound", note="limit")
 
     def missing(self, rooms: list[_Mention], openings: list[tuple[str, _Mention | None]]) -> None:
         """Rooms and openings the user named that the plan does not have."""
@@ -473,7 +595,7 @@ def _subject(mentions: list[_Mention], start: int, end: int,
     return after[0] if after else None
 
 
-def _clause(check: _Check, clause: str, previous: _Mention | None,
+def _clause(check: _Check, request: str, clause: str, previous: _Mention | None,
             named: list[_Mention], wanted: list) -> _Mention | None:
     """Rows of one clause; returns the room it was about."""
     mentions = _mentions(clause, check.names)
@@ -542,44 +664,61 @@ def _clause(check: _Check, clause: str, previous: _Mention | None,
         return bool(_NOT_A_ROOM_BEFORE.search(clause[:match.start()])
                     or _NOT_A_ROOM_AFTER.match(clause[match.end():]))
 
+    def limited(match: re.Match, since: int) -> None:
+        found = _LIMIT_BEFORE.search(unnamed[:match.start()]) \
+            or _LIMIT_AFTER.match(clause[match.end():])
+        if found:
+            check.limit(since, found.group().lower())
+
     def take(match: re.Match) -> None:
         nonlocal text
         text = text[:match.start()] + " " * len(match.group()) + text[match.end():]
 
     for match in list(_AREA_RE.finditer(text)):
+        since = len(check.rows)
         if whole(match):
             check.add("area", "unbound", asked=match.group().strip())
         else:
             check.area(room(match), match.group().strip(), float(match["n"]))
+        limited(match, since)
         take(match)
     for match in list(_PAIR_RE.finditer(text)):
         unit_a, unit_b = match["ua"] or match["ub"], match["ub"] or match["ua"]
         asked = match.group().strip()
         around = opening(match)
+        since = len(check.rows)
         if around or whole(match):  # width x height of a window, or the whole dwelling
             check.add("size", "unbound", asked=asked)
         else:
             check.size("size", room(match), asked,
                        [(float(match["a"]), unit_a), (float(match["b"]), unit_b)],
                        unsure=unsure(match))
+        limited(match, since)
         take(match)
     for match in list(_COUNT_RE.finditer(text)):
         each = bool(re.search(r"(?<![\w])(?:כל|בכל|לכל|each|every)(?![\w])", clause))
         mention = mentions[0] if mentions else None
-        check.count(match["what"], mention, match.group().strip(), float(match["n"]), each)
+        what, since = match["what"].lower(), len(check.rows)
+        if what in _OPENING_KINDS or what in ("doors", "windows", "openings"):
+            check.count(what, mention, match.group().strip(), float(match["n"]), each)
+        else:
+            extra = bool(match["extra"] or _EXTRA_AFTER.match(clause[match.end():]))
+            check.room_count(match, request, extra)
+        limited(match, since)
         take(match)
     used = 0  # end of the last side word that followed its number
-    for match in list(_SINGLE_RE.finditer(text)):
+    def single(match: re.Match) -> None:
+        nonlocal used
         value, unit, asked = float(match["n"]), match["u"], match.group().strip()
         take(match)
         # "4 וחצי" says more than the digits: not readable here
         if re.match(r"\s*(?:וחצי|ורבע|and a (?:half|quarter))", clause[match.end():]):
             check.add("number", "unbound", asked=clause[match.start():].strip())
-            continue
+            return
         if whole(match) or _DISTANCE_BEFORE.search(clause[:match.start()]) \
                 or _DISTANCE_AFTER.match(clause[match.end():]):
             check.add("number", "unbound", asked=asked)
-            continue
+            return
         side_match = _SIDE_BEFORE.search(unnamed[used:match.start()])
         if not side_match:
             side_match = _SIDE_AFTER.match(clause[match.end():])
@@ -597,7 +736,7 @@ def _clause(check: _Check, clause: str, previous: _Mention | None,
                 else:  # "in the kitchen and in the salon a 120 window": each of them
                     for m in own if len(own) > 1 else [around[1]]:
                         check.opening(around[0], m, asked, value, unit)
-            continue
+            return
         mention = room(match)
         if side or mention:
             check.size("side" if side else "length", mention, asked, [(value, unit)], side,
@@ -606,6 +745,11 @@ def _clause(check: _Check, clause: str, previous: _Mention | None,
             check.add("number", "unit_unclear", asked=asked, expected=(value,))
         else:
             check.add("number", "unbound", asked=asked)
+
+    for match in list(_SINGLE_RE.finditer(text)):
+        since = len(check.rows)
+        single(match)
+        limited(match, since)
     return own[-1] if own else previous
 
 
@@ -617,7 +761,7 @@ def check_numbers(request: str, described: dict) -> Report:
     named: list[_Mention] = []
     wanted: list = []
     for clause in _clauses(text):
-        previous = _clause(check, clause, previous, named, wanted)
+        previous = _clause(check, text, clause, previous, named, wanted)
     check.missing(named, wanted)
     for match in _ANOTHER_RE.finditer(text):
         check.add("room", "unbound", asked=match.group(), note="one_more_room")

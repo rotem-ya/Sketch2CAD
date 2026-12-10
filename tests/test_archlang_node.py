@@ -55,7 +55,7 @@ def drawings(node, tmp_path_factory):
     out = tmp_path_factory.mktemp("arch")
     made = {}
     for name in EXPECTED:
-        result = compiler.compile_dxf(_source(name), out / f"{name}.dxf")
+        result = compiler._compile_dxf(_source(name), out / f"{name}.dxf")
         assert result.ok, (name, result.kind, result.message, result.diagnostics)
         made[name] = result.path
     return made
@@ -172,7 +172,7 @@ GLUED_LOOP = """plan "x" {
 def test_a_loop_glued_to_a_size_is_refused_before_compile(node, tmp_path, monkeypatch):
     assert _cli(node, "validate", "-", stdin=GLUED_LOOP).returncode == 0  # the compiler takes it
     monkeypatch.setattr(compiler, "_run", lambda *a, **k: pytest.fail("the compiler was run"))
-    result = compiler.compile_dxf(GLUED_LOOP, tmp_path / "loop.dxf")
+    result = compiler._compile_dxf(GLUED_LOOP, tmp_path / "loop.dxf")
     assert (result.kind, result.message) == ("banned_source", "'for' is not supported")
     assert not list(tmp_path.iterdir())
 
@@ -195,9 +195,9 @@ def test_every_size_form_the_compiler_ends_before_a_word_is_checked(node, size):
 
 def test_real_errors_and_blocking_warnings_give_no_dxf(node, tmp_path):
     dest = tmp_path / "no.dxf"
-    broken = compiler.compile_dxf("plan \"x\" {\n units mm\n room\n}\n", dest)
+    broken = compiler._compile_dxf("plan \"x\" {\n units mm\n room\n}\n", dest)
     assert broken.kind == "user_error" and broken.diagnostics
-    overlap = compiler.compile_dxf(
+    overlap = compiler._compile_dxf(
         'plan "x" {\n units mm\n room id=a at (0,0) size 3000x3000\n'
         ' room id=b at (1000,1000) size 3000x3000\n'
         ' walls from rooms exterior 200 partition 100\n}\n', dest)
@@ -214,7 +214,7 @@ def test_two_storeys_never_give_a_dxf(node, tmp_path, monkeypatch, bypass):
         "   door on a.bottom at center width 900 }\n" for n in (0, 1)) + "}\n"
     if bypass:  # the backstop behind the source check
         monkeypatch.setattr(compiler, "check_source", lambda _: None)
-    result = compiler.compile_dxf(source, tmp_path / "two.dxf")
+    result = compiler._compile_dxf(source, tmp_path / "two.dxf")
     assert result.kind == "banned_source", (result.kind, result.message)
     assert not list(tmp_path.iterdir())
 
@@ -223,7 +223,7 @@ def test_two_storeys_never_give_a_dxf(node, tmp_path, monkeypatch, bypass):
 
 @pytest.mark.parametrize("plan", [plan for _, plan in EXAMPLES])
 def test_the_prompt_examples_compile(node, tmp_path, plan):
-    result = compiler.compile_dxf(plan, tmp_path / "a.dxf")
+    result = compiler._compile_dxf(plan, tmp_path / "a.dxf")
     assert result.ok, (result.message, result.diagnostics)
 
 

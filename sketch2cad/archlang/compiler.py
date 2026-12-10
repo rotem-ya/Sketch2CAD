@@ -344,10 +344,11 @@ def fix_source(source: str, cancel: threading.Event | None = None) -> CompileRes
     return _guarded(action)
 
 
-def compile_dxf(source: str, dest: Path | str) -> CompileResult:
-    """Write the DXF to *dest*, only if every gate passes.
+def _compile_dxf(source: str, dest: Path | str) -> CompileResult:
+    """Write the DXF to *dest*, only if every compiler gate passes.
 
     A file already at *dest* is removed before anything else.
+    No number guard here: a user\'s file is filed through ``offer.finalize``.
     """
     dest = Path(dest)
     try:

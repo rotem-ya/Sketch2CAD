@@ -174,3 +174,17 @@ def test_a_deeply_nested_reply_is_a_typed_error():
 def test_live_model_answers():
     client = OllamaClient(os.environ["S2C_LIVE_OLLAMA_MODEL"])
     assert client.chat([{"role": "user", "content": "Reply with the word ok."}]).strip()
+
+
+def test_a_cancel_while_connecting_stops_the_request(monkeypatch):
+    connect = http.client.HTTPConnection.connect
+    with server() as (port, seen):
+        client = OllamaClient("m", port=port, timeout=20)
+
+        def cancelled_meanwhile(self):
+            connect(self)
+            client.cancel()  # the client does not know the socket yet
+
+        monkeypatch.setattr(http.client.HTTPConnection, "connect", cancelled_meanwhile)
+        assert _kind(client) == "cancelled"
+    assert not seen

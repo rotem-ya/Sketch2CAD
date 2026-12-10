@@ -94,7 +94,7 @@ def fake(tmp_path, monkeypatch):
     def run(mode, source=PLAN):
         monkeypatch.setenv("FAKE_MODE", mode)
         dest = tmp_path / "result.dxf"
-        return compiler.compile_dxf(source, dest), dest
+        return compiler._compile_dxf(source, dest), dest
 
     return run
 
@@ -141,7 +141,7 @@ def test_timeout_kills_the_process(fake, monkeypatch):
 
 def test_banned_source_never_starts_node(monkeypatch, tmp_path):
     monkeypatch.setattr(compiler, "find_node", lambda: pytest.fail("Node was looked up"))
-    result = compiler.compile_dxf('level 1 {}', tmp_path / "x.dxf")
+    result = compiler._compile_dxf('level 1 {}', tmp_path / "x.dxf")
     assert result.kind == "banned_source"
 
 
@@ -471,3 +471,7 @@ def test_a_refused_plan_gives_no_offer(fake, monkeypatch, mode):
     monkeypatch.setenv("FAKE_MODE", mode)  # compile_blocked: W_DIAGNOSTIC_LIMIT alone
     result, offer = archlang.build_offer("a room", PLAN)
     assert not result.ok and offer is None and result.dxf is None
+
+
+def test_there_is_no_public_way_to_write_a_dxf_without_the_guard():
+    assert not hasattr(compiler, "compile_dxf")

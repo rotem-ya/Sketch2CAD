@@ -1,5 +1,7 @@
 """The number guard: sizes the user asked for against what the plan holds."""
 
+import time
+
 import pytest
 
 from sketch2cad.archlang.numbers import check_numbers
@@ -301,4 +303,126 @@ def test_a_room_a_window_faces_is_not_asked_for_that_window(text, rooms):
 def test_a_size_in_cm_that_belongs_to_the_next_item_is_not_joined(text):
     name = "סלון" if "סלון" in text else "Living"
     report = check_numbers(text, plan([(name, 4000, 5000)], [(0, 900)], [(0, 2000)]))
+    assert not report.blocking
+
+
+def count_rows(text, *labels):
+    report = check_numbers(text, plan([(label, 3000, 3000) for label in labels]))
+    return report, [(r.outcome, r.expected, r.actual) for r in report.rows if r.kind == "count"]
+
+
+@pytest.mark.parametrize("text, labels", [
+    ("2 חדרי שינה 3x3, מטבח 3x3", ("חדר שינה", "מטבח")),
+    ("3 חדרי שינה 3x3, סלון 3x3", ("חדר שינה 1", "חדר שינה 2", "סלון")),
+    ("2 bedrooms 3x3, kitchen 3x3", ("Bedroom", "Kitchen")),
+    ("2 חדרי רחצה, מטבח", ("חדר רחצה", "מטבח")),
+    ("2 מרפסות 3x3, סלון", ("מרפסת", "סלון")),
+    ("2 bathrooms, kitchen", ("Bathroom", "Kitchen")),
+    ("1 bedroom and 2 small bedrooms", ("Kitchen",)),
+])
+def test_rooms_of_a_type_are_counted_not_all_rooms(text, labels):
+    report, rows = count_rows(text, *labels)
+    assert [r for r in report.blocking if r.kind == "count"] and "match" not in [r[0] for r in rows]
+
+
+@pytest.mark.parametrize("text, labels, number", [
+    ("2 חדרי שינה, מטבח", ("חדר שינה 1", "חדר שינה 2", "מטבח"), 2),
+    ("2 bedrooms, kitchen", ("Bedroom 1", "Bedroom 2", "Kitchen"), 2),
+    ("2 מרפסות", ("מרפסת", "מרפסת"), 2),
+    ("3 חדרים", ("חדר 1", "חדר 2", "חדר 3"), 3),
+])
+def test_the_right_number_of_rooms_matches(text, labels, number):
+    assert count_rows(text, *labels)[1] == [("match", (float(number),), (float(number),))]
+
+
+@pytest.mark.parametrize("text, labels", [
+    ("2 חדרי שינה", ("חדר שינה", "חדר הורים")),
+    ("2 bedrooms", ("Bedroom", "Kids room")),
+    ("2 חדרי שינה 3x3 וחדר שינה 3x3", ("חדר שינה", "חדר שינה", "חדר שינה")),
+    ("2 חדרים, מטבח 3x3", ("חדר", "מטבח")),
+    ("לפחות 2 חדרי שינה", ("חדר שינה", "חדר שינה", "חדר שינה")),
+    ("2 more bedrooms", ("Bedroom", "Bedroom", "Bedroom")),
+])
+def test_a_count_that_may_mean_something_else_needs_a_tick(text, labels):
+    report, rows = count_rows(text, *labels)
+    assert rows and {r[0] for r in rows} == {"unbound"}
+    assert not [r for r in report.blocking if r.kind == "count"]
+
+
+@pytest.mark.parametrize("text", ["סלון .5 על 4", "living room .5 x 4 m"])
+def test_a_leading_dot_decimal_is_read(text):
+    name = "סלון" if "סלון" in text else "Living"
+    row, = check_numbers(text, plan([(name, 500, 4000)])).rows
+    assert (row.outcome, row.expected) == ("match", (500.0, 4000.0))
+
+
+@pytest.mark.parametrize("text", [
+    "סלון לפחות 3x3", "סלון בגודל מינימלי של 3 על 3", "לפחות סלון 3x3", "סלון 3x3 לפחות",
+    "סלון מעל 3x3", "living room at least 3x3", "at least a 3x3 living room",
+    "living room 3x3 or more", "living room at least 9 sqm",
+    "סלון ברוחב לפחות 3", "living room with a door at least 90 cm",
+])
+@pytest.mark.parametrize("side", [3000, 4000])
+def test_a_limit_is_for_the_user_to_judge(text, side):
+    name = "סלון" if "סלון" in text else "Living"
+    report = check_numbers(text, plan([(name, side, side)], [(0, 900)]))
+    outcomes = {r.outcome for r in report.rows if r.note == "limit"}
+    assert outcomes == {"unbound"} and not report.blocking
+
+
+@pytest.mark.parametrize("text, labels", [
+    ("master bedroom 4x4 and 2 bedrooms 3x3", ("Master bedroom", "Bedroom")),
+    ("a bedroom 3x3 plus 2 bedrooms 3x3", ("Bedroom", "Bedroom")),
+    ("2 bedrooms 3x3 upstairs, 2 bedrooms 3x3 downstairs", ("Bedroom", "Bedroom")),
+    ("2 חדרי שינה 3x3, ועוד 2 חדרי שינה 3x3", ("חדר שינה", "חדר שינה")),
+    ("2 bedrooms 3x3, bedroom bathroom 3x3", ("Bedroom", "Bedroom bathroom")),
+    ("2 kitchens 3x3, kitchen pantry 3x3", ("Kitchen", "Kitchen pantry")),
+    ("2 offices 3x3, office storage 3x3", ("Office", "Office storage")),
+    ("2 חדרי שינה 3x3, ארונות חדר שינה 3x3", ("חדר שינה", "ארונות חדר שינה")),
+])
+def test_a_repeated_count_or_a_compound_label_is_never_a_match(text, labels):
+    rows = count_rows(text, *labels)[1]
+    assert rows and "match" not in {r[0] for r in rows}
+
+
+@pytest.mark.parametrize("text, labels", [
+    ("2 חדרי שירותים", ("שירותים", "שירותים")),
+    ("2 חדרי מקלחת", ("מקלחת", "מקלחת")),
+    ("2 חדרי כביסה", ("כביסה", "כביסה")),
+    ("2 חדרי עבודה", ("משרד", "משרד")),
+    ("2 חדרי שינה", ("חדר שינה1", "חדר שינה2")),
+    ("2 bedrooms", ("Bedroom1", "Bedroom_2")),
+    ("2 bedrooms", ("BR1", "BR2")),
+    ('3 חדרי שינה כולל ממ"ד', ("חדר שינה", "חדר שינה", 'ממ"ד')),
+])
+def test_a_correct_plan_is_not_blocked_over_a_room_label(text, labels):
+    report = count_rows(text, *labels)[0]
+    assert not [r for r in report.blocking if r.kind == "count"]
+
+
+@pytest.mark.parametrize("text, side", [
+    ("living room 3x3 minimum noise", 4000),
+    ("living room 3x3 or more windows", 4000),
+    ("living room 3x3 at least one window", 4000),
+    ("סלון 3x3 לפחות חלון אחד", 4000),
+    ("living room at least 3x3", 2000),
+    ("סלון לפחות 3x3", 2000),
+    ("living room up to 3x3", 4000),
+])
+def test_a_plan_on_the_wrong_side_of_a_limit_is_blocked(text, side):
+    name = "סלון" if "סלון" in text else "Living"
+    report = check_numbers(text, plan([(name, side, side)]))
+    assert [r for r in report.blocking if r.kind == "size"]
+
+
+def test_a_long_run_of_spaces_is_not_slow():
+    start = time.monotonic()
+    check_numbers("2 " + " " * 100_000 + "x", plan([("Living", 3000, 3000)]))
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("text", ["living room up to 3x3 m", "living room 3x3 maximum"])
+def test_a_room_inside_an_upper_limit_needs_a_tick(text):
+    report = check_numbers(text, plan([("Living", 2000, 2000)]))
+    assert {r.outcome for r in report.rows if r.note == "limit"} == {"unbound"}
     assert not report.blocking

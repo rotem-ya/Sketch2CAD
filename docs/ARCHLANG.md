@@ -53,6 +53,10 @@ compiled plan holds. Each row of `offer.report` has an outcome:
 | `unit_unclear` | a large number without a unit, or a unit that is not converted (feet, inches, yards) | blocks |
 
 Millimetres, centimetres and metres are converted. A small number without a unit is read as metres.
+A count of one kind of room ("2 bedrooms") is compared with the rooms of that kind, not with all
+the rooms; where a label may or may not be that kind, and for limits ("at least 3 x 3"), the row
+needs a tick. The page that files drawings must keep only the latest offer of a session: an older
+offer with unchanged texts can still be filed.
 A distance ("2 m from the corner") and the size of the whole dwelling are not checked against a room.
 Only a room with exactly four corners can match a size by width and depth. When number words (Hebrew or English) appear in
 the request, `offer.report.number_words` is set and every row needs a tick; the page that shows the
