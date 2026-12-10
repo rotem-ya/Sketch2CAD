@@ -380,3 +380,18 @@ def test_a_quote_after_a_number_cannot_hide_words(source, mark):
 ])
 def test_quotes_that_are_strings_still_pass(source):
     assert archlang.check_source(source) is None
+
+
+# After a refused imperial shape (`1ft2`, `6in1`) the compiler goes on to the `x5"` size, which
+# the check reads as part of a name.
+@pytest.mark.parametrize("glued", ['1ft2x5"', "1ft2x5'", '6in1x5"', '1ft2.5abx.5"', '3mm 1ft2x5"',
+                                   'a2"', 'ft2x5"'])
+def test_a_quote_after_any_digit_is_refused(glued):
+    source = f'plan "x" {{\n  grid {glued} import "o.arch" # "\n}}\n'
+    reason = source_check.check_source(source)
+    assert reason and "after a number" in reason
+
+
+@pytest.mark.parametrize("source", ['label "room 2" x', 'a2 "b"', '# 5"\nplan "x"'])
+def test_digits_before_a_closing_or_spaced_quote_pass(source):
+    assert source_check.check_source(source) is None

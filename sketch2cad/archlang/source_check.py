@@ -5,7 +5,7 @@ The check follows the language's lexing: ``#`` starts a comment, strings are
 compiler ends it, so a word glued to it is a word of its own. Banned words count
 only outside comments and strings. It is deliberately strict: an unclosed string
 is refused, a dotted name counts as separate words, and a quote right after a
-number is refused (the compiler reads it as an imperial mark, not as a string).
+digit is refused (the compiler reads it as an imperial mark, not as a string).
 """
 
 from __future__ import annotations
@@ -50,13 +50,14 @@ def check_source(source: str) -> str | None:
         return "the plan contains control characters"
     for match in _TOKEN.finditer(text):
         kind, value = match.lastgroup, match.group()
+        # The compiler takes a quote right after digits as an imperial mark, not as a string.
+        # It does so also after forms it refuses (`1ft2x5"`), so the digit alone decides.
+        if value[0] in "\"'" and text[match.start() - 1:match.start()] in tuple("0123456789"):
+            return "a quote right after a number (an inch or feet mark) is not supported"
         if kind == "quote":
             return "a text in quotes is not closed on its line"
         if kind == "string" and "{" in value:
             return "'{' is not allowed inside quoted text"
-        if (kind == "number" and value[-1].isdigit()
-                and text.startswith(('"', "'"), match.end())):
-            return "a quote right after a number (an inch or feet mark) is not supported"
         if kind == "word" and value in BANNED_WORDS:
             return f"'{value}' is not supported"
     return None
