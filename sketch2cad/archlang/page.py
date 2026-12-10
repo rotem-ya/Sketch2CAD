@@ -23,8 +23,13 @@ from .filing import TAG, final_dxf, preview_png, save_drawing
 from .generate import MAX_REQUEST_CHARS, MAX_RETRIES
 from .offer import Offer, Refused, build_offer, confirm
 
+# A text box hands its text over only when it loses focus, and a download button already holds
+# the earlier file. While a box has the cursor the button takes no clicks: the press only leaves
+# the box, and the page catches up first.
 _CSS = """<style>
 .st-key-t2d_source textarea {direction:ltr; text-align:left; font-family:monospace;}
+[data-testid="stMain"]:has(.st-key-t2d_request textarea:focus, .st-key-t2d_source textarea:focus)
+  .st-key-t2d_download button {pointer-events:none;}
 </style>"""
 _MARKS = {"match": "✓", "mismatch": "✗", "unit_unclear": "✗"}
 _log = logging.getLogger(__name__)
@@ -39,7 +44,10 @@ def _box() -> dict:
     return st.session_state.setdefault("t2d", {
         "request": "", "source": "", "offer": None, "job": None, "kind": "", "detail": "",
         "diagnostics": [], "model": "", "attempts": 0, "stale": False, "preview": None,
-        "saved": {}, "message": None})
+        "saved": {}, "message": None,
+        "generated": None,  # (description, plan) as the model left them
+        "source_request": "",  # the description the plan in the box belongs to
+        "saves": 0, "last_save": None})
 
 
 def _drop_offer(box: dict) -> None:
@@ -49,6 +57,8 @@ def _drop_offer(box: dict) -> None:
 def _edited(name: str) -> None:
     box = _box()
     box[name] = st.session_state[f"t2d_{name}"]
+    if name == "source":
+        box["source_request"] = box["request"].strip()
     if name == "request":
         # a new description is a new drawing unless the user picks an old one again
         box["saved"].clear()
@@ -89,7 +99,10 @@ def _collect(box: dict) -> None:
                model=job.model, attempts=result.attempts, offer=result.offer, preview=None,
                stale=False)
     if result.source is not None:
-        box["source"] = result.source
+        box.update(source=result.source, source_request=job.request.strip(),
+                   generated=(job.request.strip(), result.source))
+    elif box["source_request"] != job.request.strip():
+        box["source"] = ""  # never leave the plan of another description after a failed run
     if result.offer is not None and box["request"].strip() != job.request.strip():
         box.update(offer=None, stale=True)  # the description changed while the model worked
 
@@ -101,6 +114,7 @@ def _recompile() -> None:
     if not box["request"].strip() or len(box["request"]) > MAX_REQUEST_CHARS:
         box["kind"] = "bad_request"
         return
+    box["source_request"] = box["request"].strip()
     result, offer = build_offer(box["request"], box["source"])
     box.update(kind=result.kind, detail=result.message, diagnostics=result.diagnostics,
                offer=offer)
@@ -114,7 +128,8 @@ def _value(kind: str, values: tuple[float, ...], L: str) -> str:
     if kind == "area":
         return " × ".join(f"{v:g} {t('t2d_m2', L)}" for v in values)
     if kind in ("size", "side", "length", "opening"):
-        return " × ".join(f"{v / 1000:.2f}" for v in values) + f" {t('t2d_m', L)}"
+        # non-breaking spaces: "4.00 x 3.00 m" stays on one line on a phone
+        return "\u00a0×\u00a0".join(f"{v / 1000:.2f}" for v in values) + f"\u00a0{t('t2d_m', L)}"
     return " × ".join(f"{v:g}" for v in values)
 
 
@@ -169,8 +184,11 @@ def _guard_table(offer: Offer, L: str) -> tuple[set[str], bool]:
     return ticked, sure
 
 
-def _save(folder: str, doc_folder: str, ticked: frozenset[str], reindex: Callable) -> None:
+def _save(folder: str, doc_folder: str, ticked: frozenset[str], reindex: Callable,
+          pressed: int) -> None:
     box = _box()
+    if pressed != box["saves"]:
+        return  # a second press of a button drawn before the last save
     offer = box["offer"]
     if offer is not None:
         if not st.session_state.get(f"t2d_sure_{offer.serial}"):
@@ -178,18 +196,30 @@ def _save(folder: str, doc_folder: str, ticked: frozenset[str], reindex: Callabl
     try:
         project = Project.load(folder)
         doc = next((d for d in list_documents(project) if d.folder == doc_folder), None)
-        doc = save_drawing(project, box["offer"], confirm(box["offer"], ticked) if box["offer"] else None,
-                           request=box["request"], source=box["source"],
-                           model=box["model"], attempts=box["attempts"], doc=doc)
+        if doc_folder and doc is None:
+            box["message"] = ("refused", "gone")
+            return
+        done = doc is not None and offer is not None and box["last_save"] == (
+            offer.serial, folder, doc.folder, doc.rev)
+        if not done:  # the very same plan is already in this drawing otherwise
+            edited = box["generated"] != (box["request"].strip(), box["source"])
+            doc = save_drawing(project, offer, confirm(offer, ticked) if offer else None,
+                               request=box["request"], source=box["source"],
+                               model=box["model"], attempts=box["attempts"], edited=edited, doc=doc)
     except Refused as error:
         box["message"] = ("refused", error.kind)
-    except (OSError, ValueError) as error:
+    except Exception as error:  # noqa: BLE001 - a message, never a traceback
+        _log.exception("could not save the drawing")
         box["message"] = ("error", str(error))
     else:
+        box["saves"] += 1
+        box["last_save"] = (offer.serial, folder, doc.folder, doc.rev)
         box["saved"][folder] = doc.folder
         # a second press revises this drawing instead of making a twin
         st.session_state[f"t2d_target_{folder}"] = doc.folder
         box["message"] = ("saved", (folder, doc.folder, f"{doc.code} Rev{doc.rev}"))
+        if done:
+            return
         try:
             reindex(project, doc)
         except Exception:  # the drawing is already saved; search catches up later
@@ -310,7 +340,7 @@ def render(L: str, projects: list[str], current: str | None, go: Callable,
                 format_func=lambda f: T("t2d_new_drawing") if not f
                 else f"{docs[f].code} Rev{docs[f].rev} - {docs[f].display_title(L)}")
     st.button(T("t2d_save"), key="t2d_save", on_click=_save,
-              args=(folder, doc_folder, frozenset(ticked), reindex),
+              args=(folder, doc_folder, frozenset(ticked), reindex, box["saves"]),
               disabled=data is None or not folder)
 
     if box["message"]:

@@ -14,17 +14,22 @@ from test_sidebar_browser import SIDEBAR, Screen, new_screen, run_server  # noqa
 from sketch2cad.archlang import job as jobs  # noqa: E402
 from sketch2cad.archlang.compiler import node_problem  # noqa: E402
 from sketch2cad.config import Settings  # noqa: E402
+from sketch2cad.documents import list_documents  # noqa: E402
 from sketch2cad.i18n import t  # noqa: E402
-from sketch2cad.projects import create_project  # noqa: E402
+from sketch2cad.projects import Project, create_project  # noqa: E402
 
 pytestmark = pytest.mark.skipif(node_problem() is not None and os.environ.get("S2C_REQUIRE_NODE") != "1",
                                 reason="Node.js is needed")
+
+
+_PROJECT: list[str] = []
 
 
 @pytest.fixture(scope="module")
 def stub_server(tmp_path_factory):
     root = tmp_path_factory.mktemp("t2d_server")
     project = create_project(root / "projects", "P1", "בית לדוגמה", "Sample house")
+    _PROJECT[:] = [str(project.path)]
     with run_server(root, {jobs.STUB_ENV: "1"}) as (url, home):
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("SKETCH2CAD_HOME", str(home))
@@ -32,6 +37,10 @@ def stub_server(tmp_path_factory):
             settings.projects = [str(project.path)]
             settings.save()
         yield url
+
+
+def _drawings():
+    return sorted(list_documents(Project.load(_PROJECT[0])), key=lambda d: d.seq)
 
 
 def _shot(page, name: str) -> None:
@@ -97,11 +106,25 @@ def test_generate_check_download_and_save(stub_server, new_screen, width, height
         assert got.value.suggested_filename == "plan.dxf" and b"SECTION" in data
 
         screen.pause(1)
-        save.click(timeout=screen.ms())
+        saved_before = _drawings()
+        save.dblclick(timeout=screen.ms())  # a fast double press is one save
         main.get_by_role("button", name=t("open_document", "he")).wait_for(timeout=screen.ms())
         screen.pause(1)
         assert main.get_by_text(t("t2d_new_drawing", "he"), exact=True).count() == 0
+        assert [d.rev for d in _drawings()[len(saved_before):]] == ["A"]
+        assert all(d.rev == "A" for d in _drawings())
         _shot(page, f"{width}-3-saved")
+
+        # Download pressed straight after typing, before the page saw the new text
+        box.fill("סלון 5 על 3 מטר", timeout=screen.ms())
+        download.scroll_into_view_if_needed()
+        spot = download.bounding_box()
+        got_files = []
+        page.on("download", lambda item: got_files.append(item))
+        page.mouse.click(spot["x"] + spot["width"] / 2, spot["y"] + spot["height"] / 2)
+        screen.pause(3)
+        assert not got_files, "the file of the earlier description was downloaded"
+        assert download.is_disabled()
 
         assert page.evaluate("() => document.documentElement.scrollWidth") <= width
         assert not main.locator('[data-testid="stException"]').count()

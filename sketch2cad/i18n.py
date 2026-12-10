@@ -539,6 +539,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "t2d_x_changed": {"en": "The text changed since the check. Check again.", "he": "הטקסט השתנה מאז הבדיקה. לחצו «הדר מחדש»."},
     "t2d_x_unticked": {"en": "Some rows are not ticked.", "he": "יש שורות שלא סומנו."},
     "t2d_x_bad_tick": {"en": "The table changed. Tick again.", "he": "הטבלה השתנתה. סמנו מחדש."},
+    "t2d_x_gone": {"en": "The drawing to revise is no longer in the project. Choose where to save and press again.", "he": "השרטוט שרציתם לעדכן כבר לא נמצא בפרויקט. בחרו איפה לשמור ולחצו שוב."},
     "t2d_x_io_error": {"en": "The file could not be written.", "he": "כתיבת הקובץ נכשלה."},
     "t2d_w_W_DOOR_OFF_WALL": {"en": "A door is not on a wall", "he": "דלת לא יושבת על קיר"},
     "t2d_w_W_WINDOW_OFF_WALL": {"en": "A window is not on a wall", "he": "חלון לא יושב על קיר"},
