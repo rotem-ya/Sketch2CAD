@@ -454,3 +454,107 @@ def test_an_en_suite_count_is_for_the_user():
     report = check_numbers("2 en-suite bathrooms", plan([("Bathroom", 2000, 2000)]))
     assert not report.blocking
     assert any(r.kind == "count" and r.outcome == "unbound" for r in report.rows)
+
+
+# --- every opening named, and each width on the opening it is written for ---------
+
+def living(doors=(), windows=()):
+    return plan([("סלון", 4000, 3000)], [(0, w) for w in doors], [(0, w) for w in windows])
+
+
+def ticked(report, note="not_in_plan"):
+    return sorted(r.asked for r in report.rows if r.note == note and r.id in report.required_ticks)
+
+
+def widths(report):
+    return [(r.outcome, r.expected, r.actual) for r in report.rows
+            if r.kind == "opening" and r.expected]
+
+
+@pytest.mark.parametrize("text", [
+    "סלון 4 על 3 מטר עם דלת וחלון", "סלון 4 על 3 מטר עם חלון ודלת",
+])
+def test_every_missing_opening_is_listed(text):
+    assert ticked(check_numbers(text, living())) == ["door", "window"]
+
+
+@pytest.mark.parametrize("text", [
+    "סלון 4 על 3 מטר, דלת ברוחב 90 ס\"מ, וחלון", "סלון 4 על 3 מטר, דלת ברוחב 90 ס\"מ וחלון",
+    "סלון 4 על 3 מטר, door 90cm, plus window", "door 90cm, plus window",
+    "סלון 4 על 3 מטר, דלת ברוחב 90 ס\"מ ועוד חלון", "סלון 4 על 3 מטר, דלת 90 ס\"מ + חלון",
+])
+def test_a_missing_window_beside_a_sized_door_is_never_silent(text):
+    report = check_numbers(text, living([900]))
+    assert "window" in ticked(report)
+    assert not any(r.outcome == "mismatch" for r in report.rows if r.kind == "opening")
+
+
+@pytest.mark.parametrize("text", [
+    "סלון 4 על 3 מטר, דלת ברוחב 90 ס\"מ וחלון", "סלון 4 על 3 מטר, דלת ברוחב 90 ס\"מ והחלון",
+    "סלון 4 על 3 מטר, דלת ברוחב 90 ס\"מ וגם חלון",
+])
+def test_a_width_before_and_a_window_belongs_to_the_door(text):
+    correct = check_numbers(text, living([900], [1500]))
+    assert widths(correct) == [("match", (900,), (900,))] and not correct.blocking
+    wrong = check_numbers(text, living([800], [900]))
+    assert widths(wrong) == [("mismatch", (900,), (800,))]
+
+
+def test_a_width_before_and_a_door_belongs_to_the_window():
+    report = check_numbers("סלון 4 על 3, חלון ברוחב 120 ס\"מ ודלת", living([1200], [1500]))
+    assert widths(report) == [("mismatch", (1200,), (1500,))]
+
+
+@pytest.mark.parametrize("text", [
+    "סלון 4 על 3, דלת 90 ס\"מ חלון", "4x3, door 90cm window",
+])
+def test_a_width_between_two_openings_needs_a_tick(text):
+    for described in (living([900], [1500]), living([800], [900])):
+        report = check_numbers(text, described)
+        row, = [r for r in report.rows if r.kind == "opening" and r.expected]
+        assert (row.outcome, row.note) == ("unbound", "which_opening")
+        assert row.id in report.required_ticks
+
+
+def test_a_width_between_two_openings_that_neither_has_blocks():
+    report = check_numbers("סלון 4 על 3, דלת 90 ס\"מ חלון", living([800], [1500]))
+    assert [r.outcome for r in report.blocking] == ["mismatch"]
+
+
+def test_after_an_ambiguous_width_the_next_one_is_the_windows():
+    report = check_numbers("סלון 4 על 3, דלת 90 ס\"מ חלון 120 ס\"מ", living([900], [1200]))
+    assert widths(report)[1] == ("match", (1200,), (1200,))
+
+
+def test_a_width_written_before_its_noun_still_binds_to_it():
+    report = check_numbers("סלון 4 על 3, 90 ס\"מ דלת ו 120 ס\"מ חלון", living([900], [1200]))
+    assert [w[0] for w in widths(report)] == ["match", "match"] and not report.blocking
+
+
+@pytest.mark.parametrize("text", [
+    "סלון 4 על 3 עם דלת בצפון ודלת בדרום", "living room 4x3 with a door and another door",
+    "סלון 4 על 3, דלת 90 ס\"מ, ועוד דלת",
+])
+def test_a_second_door_that_the_plan_does_not_have_needs_a_tick(text):
+    report = check_numbers(text, living([900]))
+    assert any(r.note == "fewer_in_plan" and r.id in report.required_ticks for r in report.rows)
+
+
+@pytest.mark.parametrize("text", [
+    "סלון 4 על 3 עם דלת, הדלת ברוחב 90 ס\"מ", "living room 4x3 with a door, the door 90 cm",
+])
+def test_the_same_door_mentioned_again_is_not_a_second_one(text):
+    assert not [r for r in check_numbers(text, living([900])).rows if r.note == "fewer_in_plan"]
+
+
+def test_a_window_asked_for_in_the_second_room_is_looked_for_there():
+    two = plan([("סלון", 4000, 3000), ("מטבח", 3000, 3000)], [(0, 900)], [(0, 1200)])
+    report = check_numbers("דלת בסלון וחלון במטבח", two)
+    assert [(r.asked, r.room) for r in report.rows
+            if r.note == "not_in_plan" and r.id in report.required_ticks] == [("window", "מטבח")]
+
+
+def test_each_width_is_checked_in_its_openings_room():
+    two = plan([("סלון", 4000, 3000), ("מטבח", 3000, 3000)], [(0, 900)], [(1, 1200)])
+    report = check_numbers("דלת 90 ס\"מ בסלון וחלון 120 ס\"מ במטבח", two)
+    assert [o for o, _, _ in widths(report)] == ["match", "match"]

@@ -139,7 +139,9 @@ def _row_text(row, L: str) -> str:
     if row.room:
         parts.append(row.room)
     if row.asked:
-        parts.append(f"{t('t2d_asked', L)}: ⁨{row.asked}⁩")
+        key = f"t2d_op_{row.asked}"  # a door or window with no number: name it in Hebrew
+        asked = t(key, L) if key in STRINGS else row.asked
+        parts.append(f"{t('t2d_asked', L)}: ⁨{asked}⁩")
     elif row.expected:
         parts.append(f"{t('t2d_expected', L)}: ⁨{_value(row.kind, row.expected, L)}⁩")
     if row.actual:

@@ -267,3 +267,24 @@ def test_fix_source_gives_back_text_only(node):
 def test_fix_source_does_not_pass_a_banned_source(node):
     result = archlang.fix_source('import "x.arch"\n' + BROKEN)
     assert result.kind == "banned_source" and result.source is None
+
+
+@pytest.mark.parametrize("request_text, doors, windows, blocked, noted", [
+    ('דלת ברוחב 90 ס"מ וחלון', [800], [900], True, []),
+    ('דלת ברוחב 90 ס"מ וחלון', [900], [1500], False, []),
+    ('דלת ברוחב 90 ס"מ, וחלון', [900], [], False, ["window"]),
+    ('דלת ברוחב 90 ס"מ וחלון', [900], [], False, ["window"]),
+    ('עם דלת וחלון', [], [], False, ["door", "window"]),
+])
+def test_openings_asked_for_on_a_compiled_plan(node, request_text, doors, windows, blocked,
+                                               noted):
+    ops = "".join(f"  door on a.top at center width {w} swing into a\n" for w in doors) \
+        + "".join(f"  window on a.left width {w}\n" for w in windows)
+    source = ('plan "d" {\n  units mm\n  room id=a at (0,0) size 4000x3000 label "סלון"\n'
+              f"  walls from rooms exterior 200 partition 100\n{ops}  dims auto all\n}}\n")
+    result, offer = archlang.build_offer(f"סלון 4 על 3 מטר, {request_text}", source)
+    assert result.ok, (result.kind, result.message, result.diagnostics)
+    report = offer.report
+    assert bool(report.blocking) == blocked
+    assert sorted(r.asked for r in report.rows
+                  if r.note == "not_in_plan" and r.id in report.required_ticks) == noted

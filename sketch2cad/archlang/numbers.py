@@ -93,6 +93,10 @@ _OPENING = (rf"(?<![\w])(?:[{_PREFIXES}]{{0,2}}(?P<he>דלתות|דלת|חלונ
 _OPENING_RE = re.compile(_OPENING, re.IGNORECASE)
 _OPENING_KINDS = {"דלת": "door", "דלתות": "door", "חלון": "window", "חלונות": "window",
                   "פתח": "opening", "פתחים": "opening"}
+_SINGULAR = frozenset({"דלת", "חלון", "פתח", "door", "window", "opening"})
+#: between a noun and a number: the number goes with what comes after
+_JOINED_RE = re.compile(r"(?<![\w])(?:and|plus|with|also|then|ו|וגם|ועוד|וכן|עם|ועם)(?![\w])|[+&]",
+                        re.IGNORECASE)
 
 _NUM = r"(?<![\d.A-WYZa-wyz_])\d+(?:\.\d+)?(?![\d])"  # "4500x4000": x joins a pair
 #: units that are not converted: a size in one of them is "unit unclear"
@@ -335,6 +339,8 @@ class _Check:
         self.used: dict[tuple[str, ...], int] = {}  # sized mentions per name
         self.covered: set[tuple[int, str]] = set()  # (room, "w"/"d") the user sized
         self.covered_openings: set[str] = set()
+        self.reported: set[tuple[str, str]] = set()  # (kind of opening, room) that has a row
+        self.doubted: set[str] = set()  # kinds the user already has to look at
 
     def add(self, kind: str, outcome: str, **fields) -> None:
         self.rows.append(Row(f"r{len(self.rows)}", kind, outcome, **fields))
@@ -455,6 +461,7 @@ class _Check:
                 unit: str | None, other: _Mention | None = None) -> None:
         found, room = self._openings(kind, mention, other)
         mm, note = _millimetres(value, unit)
+        self.reported.add((kind, room))
         widths = tuple(float(o.get("width") or 0) for o in found)
         if mm is None:
             self.covered_openings.add(kind)
@@ -464,15 +471,34 @@ class _Check:
         free = [i for i in fits if i not in self.covered_openings]
         # one opening answers one request; asked again, the user says if it is the same one
         outcome = "match" if free else "unbound" if fits else "mismatch"
+        if outcome != "match":
+            self.doubted.add(kind)
         self.covered_openings.update(free[:1])
         self.add("opening", outcome, room=room, asked=asked, expected=(mm,), actual=widths,
                  note=note)
+
+    def either(self, kinds: tuple[str, str], mention: _Mention | None, asked: str,
+               value: float, unit: str | None) -> None:
+        """A width written between two openings: the user says whose it is. It blocks
+        only when neither of them has it."""
+        mm, _ = _millimetres(value, unit)
+        found, rooms = zip(*(self._openings(kind, mention) for kind in kinds))
+        widths = tuple(float(o.get("width") or 0) for group in found for o in group)
+        self.doubted.update(kinds)
+        if mm is None:
+            self.add("opening", "unit_unclear", room=rooms[0], asked=asked, expected=(value,))
+            return
+        outcome = "unbound" if any(_near(w, mm) for w in widths) else "mismatch"
+        self.add("opening", outcome, room=rooms[0], asked=asked, expected=(mm,), actual=widths,
+                 note="which_opening")
 
     def count(self, what: str, mention: _Mention | None, asked: str, value: float,
               each: bool) -> None:
         """Doors, windows and openings."""
         kind = _OPENING_KINDS.get(what) or what.rstrip("s")
         found, room = self._openings(kind, mention)
+        self.reported.add((kind, "" if each else room))
+        self.doubted.add(kind)
         if each:
             self.add("count", "unbound", asked=asked, expected=(value,),
                      actual=(float(len(self._openings(kind, None)[0])),))
@@ -562,10 +588,26 @@ class _Check:
                 self.add("room", "unbound", room=name, asked=name, note="room_not_in_plan")
         for kind, mention in openings:
             found, room = self._openings(kind, mention)
-            if not found and (kind, room) not in seen \
-                    and not any(r.kind in ("opening", "count") and r.room == room for r in self.rows):
+            # only a row about this very kind of opening speaks for it
+            if not found and (kind, room) not in seen and (kind, room) not in self.reported:
                 seen.add((kind, room))
                 self.add("opening", "unbound", room=room, asked=kind, note="not_in_plan")
+
+    def fewer(self, text: str) -> None:
+        """"a door here and a door there": named more often than the plan has it. A noun
+        with "the" or a preposition speaks of one already named."""
+        named: dict[str, int] = {}
+        for m in _OPENING_RE.finditer(text):
+            word = (m.group("he") or m.group("en")).lower()
+            again = m.group()[:-len(word)] not in ("", "ו") if m.group("he") else \
+                re.search(r"(?<![\w])(?:the|that|this|its)\s+$", text[:m.start()], re.IGNORECASE)
+            if word in _SINGULAR and not again:
+                kind = _OPENING_KINDS.get(word, word)
+                named[kind] = named.get(kind, 0) + 1
+        for kind, times in named.items():
+            found, _ = self._openings(kind, None)
+            if 0 < len(found) < times and kind not in self.doubted:
+                self.add("opening", "unbound", asked=kind, note="fewer_in_plan")
 
     def assumed(self) -> None:
         """What the plan sizes although the user never did."""
@@ -618,7 +660,16 @@ def _clause(check: _Check, request: str, clause: str, previous: _Mention | None,
             m.reference = not (re.search(r"\d", text[since:m.start])
                                and re.search(r"\d", text[m.end:]))
     named.extend(mentions)
-    wanted.extend((kind, mentions[0] if mentions else None) for _, _, kind in nouns)
+    places: dict[int, _Mention | None] = {}  # end of an opening noun -> its room
+    for i, (start, end, kind) in enumerate(nouns):
+        # the room written after it, else the last one before it
+        following = nouns[i + 1][0] if i + 1 < len(nouns) else len(clause)
+        near = ([m for m in mentions if end <= m.start < following]
+                or [m for m in mentions if m.end <= start][::-1] or mentions)
+        if len(nouns) < 2:  # "a window facing the garage": the room spoken of first
+            near = mentions
+        places[end] = near[0] if near else None
+        wanted.append((kind, places[end]))
     unnamed = clause  # in "רוחב הסלון 4.5" the name is not between word and number
     for m in mentions:
         unnamed = unnamed[:m.start] + " " * (m.end - m.start) + unnamed[m.end:]
@@ -640,23 +691,39 @@ def _clause(check: _Check, request: str, clause: str, previous: _Mention | None,
             return _subject(mentions, match.start(), match.end(), size_first)
         return inherited
 
-    def opening(match: re.Match) -> tuple[str, _Mention | None] | None:
-        """(kind, its room) when the number is the width of a door or window."""
+    claimed: set[int] = set()  # opening nouns that already have their number
+
+    def opening(match: re.Match) -> tuple[str, _Mention | None, str] | None:
+        """(kind, its room, "") when the number is the width of a door or window. When
+        it may be either of two, the third item is the other kind."""
+        owner = following = None  # (position of the noun, kind) before and after
+        gap = ""
         after = re.match(rf"\s*(?:(?:wide|רוחב)\s+)?{_OPENING}", text[match.end():], re.IGNORECASE)
-        if after:
+        # "90 and a window", "90 וחלון": the noun after "and" starts something else
+        if after and not after.group().split()[-1].startswith("ו"):
             kind = _OPENING_KINDS.get(after.group("he") or "") \
                 or after.group("en").lower().rstrip("s")
-        else:
-            before = [n for n in nouns if n[1] <= match.start()]
-            if not before:
-                return None
+            following = (match.end() + after.start("he" if after.group("he") else "en"), kind)
+        before = [n for n in nouns if n[1] <= match.start()]
+        if before:
             start, end, kind = before[-1]
-            if re.search(r"\d", clause[end:match.start()].replace("#", "")):
-                return None  # the door already has its number
+            gap = clause[end:match.start()].replace("#", "")
             between = [m for m in mentions if start < m.start and m.end <= match.start()]
-            if any(not m.attached for m in between):
-                return None
-        return kind, mentions[0] if mentions else None
+            # a digit: the door already has its number
+            if not re.search(r"\d", gap) and all(m.attached for m in between):
+                owner = (end, kind)
+        if following:
+            following = (next((n[1] for n in nouns if n[1] > following[0]), following[0]),
+                         following[1])
+        if owner and following and owner[0] not in claimed and owner[1] != following[1] \
+                and not _JOINED_RE.search(gap):
+            claimed.add(owner[0])
+            return owner[1], places.get(owner[0]), following[1]
+        chosen = following or owner
+        if not chosen:
+            return None
+        claimed.add(chosen[0])
+        return chosen[1], places.get(chosen[0]), ""
 
     def unsure(match: re.Match) -> bool:
         """"bedroom next to the living room 3x3": either may be meant."""
@@ -735,12 +802,15 @@ def _clause(check: _Check, request: str, clause: str, previous: _Mention | None,
         if around:
             if side == "d":
                 check.add("number", "unbound", asked=asked)
+            elif around[2]:
+                check.either((around[0], around[2]), around[1], asked, value, unit)
             else:
                 between = re.search(r"(?<![\w])(?:between|בין)(?![\w])", clause)
                 if between and len(mentions) > 1:
                     check.opening(around[0], around[1], asked, value, unit, mentions[1])
                 else:  # "in the kitchen and in the salon a 120 window": each of them
-                    for m in own if len(own) > 1 else [around[1]]:
+                    # one noun per room: each width stays in the room of its own noun
+                    for m in own if len(own) > 1 and len(nouns) < 2 else [around[1]]:
                         check.opening(around[0], m, asked, value, unit)
             return
         mention = room(match)
@@ -769,6 +839,7 @@ def check_numbers(request: str, described: dict) -> Report:
     for clause in _clauses(text):
         previous = _clause(check, text, clause, previous, named, wanted)
     check.missing(named, wanted)
+    check.fewer(text)
     for match in _ANOTHER_RE.finditer(text):
         check.add("room", "unbound", asked=match.group(), note="one_more_room")
     check.assumed()
