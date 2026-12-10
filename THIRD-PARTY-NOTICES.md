@@ -14,3 +14,6 @@ ArchLang adapts parts of other projects (OpenPlan3D and ezdxf, both MIT). Their 
 
 Python packages listed in `requirements.txt` are installed separately and are not part of this
 repository; each keeps its own license.
+
+The language rules that `sketch2cad/archlang/prompt.py` sends to a local model are condensed
+from ArchLang's `spec.llm.md` (same license and copyright).

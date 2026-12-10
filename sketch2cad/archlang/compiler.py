@@ -58,6 +58,7 @@ class Diagnostic:
     code: str
     message: str
     line: int | None = None
+    hint: str = ""  # the compiler's own advice, when it has one
 
     @property
     def blocking(self) -> bool:
@@ -76,6 +77,7 @@ class CompileResult:
     exit_code: int | None = None
     path: Path | None = None  # the DXF, only when ok
     svg: str | None = None  # only from compile_svg
+    source: str | None = None  # only from fix_source
 
     @property
     def ok(self) -> bool:
@@ -227,7 +229,8 @@ class _Session:
         """Diagnostics of a run; raises on a user error or a blocking code."""
         try:
             found = [Diagnostic(str(d["severity"]), str(d["code"]), str(d.get("message", "")),
-                                d.get("line")) for d in data["diagnostics"]]
+                                d.get("line"), str(d.get("fix") or ""))
+                     for d in data["diagnostics"]]
         except (KeyError, TypeError, AttributeError):
             raise _Fail("tool_error", "unreadable compiler report", exit_code=code) from None
         blocking = [d for d in found if d.blocking]
@@ -294,6 +297,26 @@ def validate_source(source: str) -> CompileResult:
     def action(scratch: Path) -> CompileResult:
         diagnostics = _Session(source, scratch).validate()
         return CompileResult("ok", diagnostics=diagnostics, exit_code=0)
+
+    return _guarded(action)
+
+
+def fix_source(source: str) -> CompileResult:
+    """The compiler's machine-applicable fixes applied to *source*.
+
+    The result is only a new text in ``source``; it has passed no gate.
+    """
+    def action(scratch: Path) -> CompileResult:
+        session = _Session(source, scratch)
+        target = session.out / "fixed.arch"
+        code, _ = session.call("fix", "-", "-o", str(target))
+        if not target.is_file():  # nothing to apply
+            return CompileResult("ok", exit_code=code, source=source)
+        try:
+            fixed = target.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            raise _Fail("bad_output", "the fixed plan cannot be read") from None
+        return CompileResult("ok", exit_code=code, source=fixed)
 
     return _guarded(action)
 

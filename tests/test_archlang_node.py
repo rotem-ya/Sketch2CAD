@@ -17,6 +17,8 @@ from ezdxf import bbox
 
 from sketch2cad import archlang, procutil
 from sketch2cad.archlang import compiler
+from sketch2cad.archlang.generate import generate
+from sketch2cad.archlang.prompt import EXAMPLES
 from sketch2cad.io.dxf_unicode import decode_dxf_unicode
 from sketch2cad.io.readers import read_any, render_dxf_png
 
@@ -215,3 +217,41 @@ def test_two_storeys_never_give_a_dxf(node, tmp_path, monkeypatch, bypass):
     result = archlang.compile_dxf(source, tmp_path / "two.dxf")
     assert result.kind == "banned_source", (result.kind, result.message)
     assert not list(tmp_path.iterdir())
+
+
+# --- the model's prompt and the fix loop ------------------------------------
+
+@pytest.mark.parametrize("plan", [plan for _, plan in EXAMPLES])
+def test_the_prompt_examples_compile(node, tmp_path, plan):
+    result = archlang.compile_dxf(plan, tmp_path / "a.dxf")
+    assert result.ok, (result.message, result.diagnostics)
+
+
+BROKEN = ('plan "x" {\n  units mm\n  room id=a at (0,0) size 4000x3000 label "A"\n'
+          '  walls from rooms exterior 200 partition 100\n'
+          '  door on a.bottom at center width 9000\n}\n')
+
+
+def test_the_loop_repairs_a_plan_with_feedback(node, tmp_path):
+    replies = iter([f"```\n{BROKEN}```", f"```arch\n{EXAMPLES[0][1]}\n```"])
+    seen = []
+
+    def model(messages):
+        seen.append(messages[-1]["content"])
+        return next(replies)
+
+    result = generate("a room", model, tmp_path / "a.dxf")
+    assert (result.kind, result.attempts) == ("ok", 2), (result.message, result.diagnostics)
+    assert result.path.is_file()
+    assert "- E_" in seen[1] and "line " in seen[1]
+
+
+def test_fix_source_gives_back_text_only(node):
+    source = EXAMPLES[0][1] + "\n"
+    result = archlang.fix_source(source)
+    assert result.ok and result.source == source and result.path is None
+
+
+def test_fix_source_does_not_pass_a_banned_source(node):
+    result = archlang.fix_source('import "x.arch"\n' + BROKEN)
+    assert result.kind == "banned_source" and result.source is None
