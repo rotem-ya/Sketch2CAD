@@ -191,7 +191,7 @@ def test_check_source_ignores_comments_and_strings(source):
 
 #: ``{}`` is the banned word; the compiler reads each of these as a word of its own
 GLUED = ["3000x3000{}", "3000{}", "0.5{}", ".5{}", "3000x.5{}", "3mx4{}", "3000mmx3000{}",
-         "...{}", "1..{}", "...5{}", "1.{}", "({}", '"a"{}', "a.{}"]
+         "12ft6inx3{}", "12ft.5inx3{}", "6inx3{}", "...{}", "1..{}", "...5{}", "1.{}", "({}", '"a"{}', "a.{}"]
 
 
 @pytest.mark.parametrize("word", sorted(source_check.BANNED_WORDS))

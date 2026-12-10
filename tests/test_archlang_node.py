@@ -175,6 +175,22 @@ def test_a_loop_glued_to_a_size_is_refused_before_compile(node, tmp_path, monkey
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("size", [
+    "3000x3000", "3mx3000", "3000mmx3000", "300cmx3000", "10ftx3000", "120inx3000",
+    "12ft6inx3000", "12ft.5inx3000",
+])
+def test_every_size_form_the_compiler_ends_before_a_word_is_checked(node, size):
+    def parse_fails(word):
+        source = GLUED_LOOP.replace("size 3000x3000for", f"size {size}{word}", 1)
+        run = _cli(node, "validate", "-", stdin=source)
+        return b"E_PARSE" in run.stdout + run.stderr, source
+
+    failed, source = parse_fails("for")
+    assert not failed  # the compiler reads the size, then ``for`` (layout errors do not matter)
+    assert parse_fails("fro")[0]
+    assert archlang.check_source(source) == "'for' is not supported"
+
+
 def test_real_errors_and_blocking_warnings_give_no_dxf(node, tmp_path):
     dest = tmp_path / "no.dxf"
     broken = archlang.compile_dxf("plan \"x\" {\n units mm\n room\n}\n", dest)

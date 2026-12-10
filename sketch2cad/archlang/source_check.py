@@ -16,10 +16,12 @@ MAX_SOURCE_BYTES = 64 * 1024
 #: file access, multiple output files and unbounded scripting
 BANNED_WORDS = frozenset({"import", "level", "component", "place", "for", "while"})
 
-# As in the compiler's lexer: ASCII digits and names; a unit suffix belongs to the
-# number only if no name character follows (or the ``x`` of a ``WxH`` size).
-_NUMBER = (r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
-           r"(?:(?:mm|cm|m|ft|in)(?:(?![A-Za-z0-9_])|(?=x\.?[0-9])))?")
+# As in the compiler's lexer: ASCII digits and names; a unit suffix (metric, feet,
+# inches or ``12ft6in``) belongs to the number only if no name character follows
+# (or the ``x`` of a ``WxH`` size).
+_DIGITS = r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+_NUMBER = (_DIGITS + r"(?:(?:ft" + _DIGITS + r"in|ft|in|mm|cm|m)"
+           r"(?:(?![A-Za-z0-9_])|(?=x\.?[0-9])))?")
 
 _TOKEN = re.compile(
     r"""(?P<comment>\#[^\n]*)
