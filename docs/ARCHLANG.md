@@ -67,6 +67,17 @@ not replace looking at the drawing.
 Non-Latin text is stored in the DXF as `\U+XXXX` escapes. Sketch2CAD decodes them when it reads or
 renders a drawing; the file itself is left as compiled.
 
+Not narrowed on purpose, so these still ask for a tick or block: "x2" / "2x", a count in
+brackets with the word for units, and a count written after a colon.
+
+## The page
+
+`sketch2cad/archlang/page.py` is the "text to DXF" page of the app. It keeps one offer per session:
+a new run, a re-compile or an edit of the description or the plan code drops it. Download and save
+both go through `finalize`. Saving writes `.dxf`, `.png`, `.arch` and `.json` (model, attempts,
+source hash, guard rows and ticks) into a drawing tagged `archlang`; saving into the same drawing
+again makes a new revision. `S2C_T2D_STUB=1` replaces the model with a fixed plan, for tests only.
+
 ## From a description (local model)
 
 ```python
