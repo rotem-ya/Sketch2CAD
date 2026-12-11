@@ -474,6 +474,7 @@ with st.sidebar:
     st.button(T("nav_search"), on_click=go, args=("search",), width="stretch")
     st.button(T("nav_import"), on_click=go, args=("import",), width="stretch")
     st.button(f"📧 {T('nav_mail')}", on_click=go, args=("mail",), width="stretch")
+    st.button(T("nav_t2d"), on_click=go, args=("text2dxf",), width="stretch")
     st.button(T("nav_templates"), on_click=go, args=("templates",), width="stretch")
     st.button(T("nav_catalog"), on_click=go, args=("catalog",), width="stretch")
     st.button(T("nav_settings"), on_click=go, args=("settings",), width="stretch")
@@ -1695,6 +1696,11 @@ def page_search() -> None:
         c3.button(T("open"), key=f"hit_{h.folder}", on_click=go, args=("document", h.project_folder, h.folder))
 
 
+def page_text2dxf() -> None:
+    from sketch2cad.archlang import page
+    page.render(L, settings.projects, ss.project_folder, go, reindex)
+
+
 def page_settings() -> None:
     from sketch2cad import config
     st.header(T("settings"))
@@ -1763,4 +1769,4 @@ def page_settings() -> None:
 
 {"projects": page_projects, "project": page_project, "document": page_document, "search": page_search,
  "import": page_import, "mail": page_mail, "templates": page_templates, "catalog": page_catalog,
- "settings": page_settings}[ss.page]()
+ "settings": page_settings, "text2dxf": page_text2dxf}[ss.page]()

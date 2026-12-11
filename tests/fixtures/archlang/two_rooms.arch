@@ -1,0 +1,12 @@
+plan "Two rooms" {
+  units mm
+  grid 50
+  room id=living at (0,0) size 4000x3500 label "Living" uses living
+  room id=bed right-of living size 3000x3500 label "Bedroom" uses bedroom
+  walls from rooms exterior 200 partition 100
+  door id=d1 on living.bottom at center width 900 swing into living
+  door id=d2 between living and bed at center width 800 swing into bed
+  window id=w1 on living.left width 1500
+  window id=w2 on bed.right width 1200
+  dims auto all
+}

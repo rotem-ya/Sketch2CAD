@@ -1,0 +1,10 @@
+1.73.0
+
+package:   @chanmeng666/archlang (npm)
+tarball:   https://registry.npmjs.org/@chanmeng666/archlang/-/archlang-1.73.0.tgz
+integrity: sha512-R7Ee/lsk13IjJL+Ed1JHbP5R9YaCdNWqc4fdSxkO2YXtm4Dox+bxHxwKcXey1yMvtLwC+S/yVOLFhuXka3bMkg==
+shasum:    9851221894b081c2e9816c5d487b5c0730937234
+
+Vendored as files (no npm install): dist/, package.json, LICENSE, THIRD-PARTY-NOTICES.md.
+Removed from dist/: *.map (source maps) and assets/Roboto-Regular.ttf. DXF, SVG and JSON
+output is byte-identical without them. PNG/PDF export is not used by Sketch2CAD.

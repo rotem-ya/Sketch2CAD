@@ -5,6 +5,7 @@ Needs `pip install playwright` and `playwright install chromium`; without them t
 S2C_REQUIRE_BROWSER=1 turns a missing browser into a failure. The tests start their own server on a
 free localhost port with a temporary data folder, and stop it afterwards.
 """
+import contextlib
 import os
 import socket
 import subprocess
@@ -87,14 +88,14 @@ def _wait_until_healthy(proc: subprocess.Popen, url: str, log: Path) -> None:
     raise AssertionError("test server did not start:\n" + log.read_text(errors="replace")[-3000:])
 
 
-@pytest.fixture(scope="module")
-def server(tmp_path_factory):
-    root = tmp_path_factory.mktemp("sidebar_server")
+@contextlib.contextmanager
+def run_server(root: Path, extra_env: dict[str, str] | None = None):
+    """The app on a free localhost port with its data under *root*; stopped on the way out."""
     home, user, log = root / "home", root / "user", root / "server.log"
     user.mkdir()
     _save_language(home, "he")
     env = dict(os.environ, SKETCH2CAD_HOME=str(home), APPDATA=str(user), USERPROFILE=str(user),
-               HOME=str(user), PYTHONDONTWRITEBYTECODE="1")
+               HOME=str(user), PYTHONDONTWRITEBYTECODE="1", **(extra_env or {}))
     port = _free_port()
     url = f"http://127.0.0.1:{port}"
     with open(log, "wb") as out:
@@ -116,6 +117,12 @@ def server(tmp_path_factory):
             while _listening(port) and time.monotonic() < end:
                 time.sleep(0.5)
             assert not _listening(port), f"test server still listening on {port}"
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    with run_server(tmp_path_factory.mktemp("sidebar_server")) as started:
+        yield started
 
 
 class Screen:
@@ -192,7 +199,9 @@ NAVIGATION = [("nav_settings", "settings"), ("nav_import", "nav_import"), ("nav_
 def new_screen():
     with sync_playwright() as p:
         try:
-            browser = p.chromium.launch(headless=True)
+            # S2C_CHROMIUM: an already installed browser, when it is not the build this Playwright expects
+            browser = p.chromium.launch(headless=True,
+                                        executable_path=os.environ.get("S2C_CHROMIUM") or None)
         except Exception as exc:  # noqa: BLE001 - Chromium not installed
             if REQUIRE_BROWSER:
                 raise

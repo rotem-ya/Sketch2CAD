@@ -8,3 +8,4 @@ data_home.txt
 .version
 docs/codemap/
 !app/icon.png
+!tests/fixtures/**/*.png
