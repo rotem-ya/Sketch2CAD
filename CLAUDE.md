@@ -38,3 +38,13 @@ Other tools read the same rules through `AGENTS.md`. The rules:
 8. **Quality is not traded for tokens**: every test, gate and review rule of this repository holds. When saving tokens and
    quality conflict, quality wins and the cost is said to Rotem.
 <!-- token-kit:end -->
+
+<!-- iron-rules:start (generated from rotem-ya/claude-guides/iron-rules/RULES.md; edit there, then re-run install.py) -->
+## כללי ברזל של רותם (לכל כלי, חשבון וסשן)
+חל על Claude, Grok, Cursor, Gemini, GPT, Codex וכל כלי בינה אחר שיש לו גישה לכלים שלנו. במילים של רותם:
+
+1. **ללמד את הכלי (29.12.2026):** "תמיד תמיד וכלל ברזל שצריך להעביר לכל מי שיש לו גישה לכלים שלנו חשבונות קלוד, גרוק, קרסור, גמיני, GPT, CODEX ואחרים: כל פעולה שהכלי לא יודע לבצע וכלי הבינה מבצע במקומו, חובה ללמד (לתכנת) את הכלי שלנו שידע לבצע את הפעולה החל מהפעם הבאה!"
+2. **לבצע ולא לבקש (28.12.2026):** "כלל ברזל לכל הסשנים והכלים והעובדים: כל שיחה שמסוגלת לבצע משימות באופן אוטומטי, תמיד עדיף על פני לבקש ממני לבצע"
+
+הכללים האלה לא מבטלים את כללי הבטיחות, האישורים והבדיקות של המאגר הזה.
+<!-- iron-rules:end -->
